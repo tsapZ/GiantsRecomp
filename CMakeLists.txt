@@ -67,6 +67,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/game_clock_hook.cpp
     src/hooks/health_hook.cpp
     src/hooks/intro_skip_hook.cpp
+    src/hooks/level_finish_hook.cpp
     src/hooks/nightmare_hook.cpp
     src/hooks/post_effects_hook.cpp
     src/hooks/language_region_hook.cpp
