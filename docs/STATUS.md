@@ -882,3 +882,7 @@ above and docs/roadmap.md.
 ## 2026-11-29: shared libraries
 
 - Giants: a figure's arrival in 16:9 with bars on ultrawide; Imaginators: the launcher's character pictures sharp too.
+
+## 2026-11-29: shared libraries
+
+- All six: SDK fixes from upstream (fewer hitches while shaders build on D3D12, a crash with protected memory pages, XMA music loops, textures the game changed before they were watched) and controllers: the game hears when one comes or goes, and 'press A to join' takes any controller's A.
