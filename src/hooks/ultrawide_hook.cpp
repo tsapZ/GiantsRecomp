@@ -82,12 +82,13 @@ constexpr uint32_t kBarsMovie = 1, kBarsArrival = 2;
 std::mutex g_bars_mutex;
 uint32_t g_bars = 0;
 bool g_bars_actual_aspect = true;
-// True while a figure's arrival shows with bars: the hooks then leave the 16:9 frame as it is.
+// True while a figure's arrival shows with bars (g_bars has kBarsArrival; set with it, under the
+// lock): the hooks then leave the 16:9 frame as it is.
 std::atomic<bool> g_arrival_bars{false};
 // The UI's screen object (UltrawideHudHook's r11; one in this game, the same in every run) and its
-// width before anything was written to it.
+// size before anything was written to it.
 std::atomic<uint32_t> g_screen_object{0};
-std::atomic<float> g_own_width{0};
+std::atomic<float> g_own_width{0}, g_own_height{0};
 
 float LoadFloat(const uint8_t* p) {
   const uint32_t bits = rex::memory::load_and_swap<uint32_t>(p);
@@ -143,6 +144,7 @@ bool SetBars(uint32_t reason, bool on) {
     rex::cvar::SetFlagByName("present_letterbox", "true");
   }
   g_bars = on ? before | reason : before & ~reason;
+  g_arrival_bars.store((g_bars & kBarsArrival) != 0, std::memory_order_relaxed);
   if (before && !g_bars) {
     rex::cvar::SetFlagByName("present_letterbox", "false");
     rex::cvar::SetFlagByName("present_use_actual_aspect", g_bars_actual_aspect ? "true" : "false");
@@ -162,19 +164,21 @@ namespace {
 // the HUD widens, else the game's own. From the HUD hook every frame the UI's camera is set up,
 // and from the arrival switch: that set-up doesn't run while a portal screen or an arrival shows
 // (the HUD is off then), while the stage's camera (sub_8219F8A8, lfs f31,180 at 0x8219FA2C) and
-// the UI layout read the width every frame. Returns the width written, or 0 if none.
+// the UI layout read the width every frame. The object is the one the hook saw last; it is
+// written only while it still holds the game's height and a width between its own and four times
+// that (the window's size can change), so a freed or moved object is left alone. Returns the
+// width it should have, or 0 if the object isn't known (yet) or doesn't look like it any more.
 float SetScreenWidth() {
   const uint32_t object = g_screen_object.load(std::memory_order_relaxed);
   const float own = g_own_width.load(std::memory_order_relaxed);
-  if (!object || own <= 0) return 0;
+  const float own_height = g_own_height.load(std::memory_order_relaxed);
+  if (!object || own <= 0 || own_height <= 0) return 0;
   uint8_t* screen = rex::system::kernel_state()->memory()->virtual_membase() + object;
   const float width = LoadFloat(screen + 180), height = LoadFloat(screen + 184);
-  float want = own;
-  if (REXCVAR_GET(ultrawide_hud) && UltrawideWideNow() && height > 0) {
-    want = float(double(height) * WindowAspect());
-  }
-  if (want == width) return 0;
-  StoreFloat(screen + 180, want);
+  const float wide = float(double(own_height) * WindowAspect());
+  if (height != own_height || !(width >= own && width <= own * 4)) return 0;
+  const float want = REXCVAR_GET(ultrawide_hud) && UltrawideWideNow() ? wide : own;
+  if (want != width) StoreFloat(screen + 180, want);
   return want;
 }
 
@@ -192,7 +196,6 @@ void MovieClosed() {
 
 void FigureArrivalShowing(bool showing) {
   const bool bars = SetBars(kBarsArrival, showing);
-  g_arrival_bars.store(bars, std::memory_order_relaxed);
   const float width = SetScreenWidth();
   static std::atomic<bool> logged{false};
   if (bars && !logged.exchange(true)) {
@@ -224,17 +227,19 @@ void UltrawideFovHook(PPCRegister& f1, PPCRegister& f2, PPCRegister& f3) {
 // +184 its height.
 void UltrawideHudHook(PPCRegister& r11) {
   if (!r11.u32) return;
-  // The game's own width: what the field holds the first time, before anything was written to it
-  // (taken once; later it holds what was written here).
+  // The game's own size: what the fields hold the first time, before anything was written to them
+  // (taken once; later the width holds what was written here). 1280 x 720 in every run.
   if (g_own_width.load(std::memory_order_relaxed) == 0) {
     const uint8_t* screen = rex::system::kernel_state()->memory()->virtual_membase() + r11.u32;
+    g_own_height.store(LoadFloat(screen + 184), std::memory_order_relaxed);
     g_own_width.store(LoadFloat(screen + 180), std::memory_order_relaxed);
   }
   g_screen_object.store(r11.u32, std::memory_order_relaxed);
   const float width = giantsrecomp::SetScreenWidth();
   static std::atomic<bool> logged{false};
-  if (width > 0 && !logged.exchange(true)) {
-    REXLOG_INFO("Ultrawide: UI screen {} wide -> {} wide", g_own_width.load(), width);
+  if (width > 0 && width != g_own_width.load() && !logged.exchange(true)) {
+    REXLOG_INFO("Ultrawide: UI screen {} x {} -> {} wide", g_own_width.load(), g_own_height.load(),
+                width);
   }
 }
 

@@ -255,10 +255,14 @@ void Watch(rex::memory::Memory* memory) {
     const bool busy = std::any_of(std::begin(kBusyStatePrefixes), std::end(kBusyStatePrefixes),
                                   [&](std::string_view prefix) { return state.starts_with(prefix); });
     g_active.store(busy);
-    // The arrival's stage on screen: in 16:9 with bars on a wider window (ultrawide_hook).
-    if (busy != arrival_shown) {
-      FigureArrivalShowing(busy);
-      arrival_shown = busy;
+    // The arrival's stage on screen: in 16:9 with bars on a wider window (ultrawide_hook). Player
+    // 1's sequences only: during player 2's ("... P2 ...", joining or a figure taken off) player
+    // 1 may play on. Told again on every poll while it lasts, so a HUD frame that wrote the wide
+    // width just as it began is put right.
+    const bool arrival = busy && state.find(" P2") == std::string::npos;
+    if (arrival || arrival != arrival_shown) {
+      FigureArrivalShowing(arrival);
+      arrival_shown = arrival;
     }
     const ErrorAction* action = FindError(error);
 
