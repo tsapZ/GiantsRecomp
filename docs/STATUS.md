@@ -878,3 +878,7 @@ above and docs/roadmap.md.
 ## 2026-11-28: shared libraries
 
 - The portal menu next to a real swapper half; the trap light's log; Vulkan's card pick by kind.
+
+## 2026-11-29: shared libraries
+
+- Giants: a figure's arrival in 16:9 with bars on ultrawide; Imaginators: the launcher's character pictures sharp too.
