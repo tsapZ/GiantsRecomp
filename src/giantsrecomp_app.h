@@ -26,6 +26,7 @@
 #include "dev/input_script.h"
 #include "dev/write_watch.h"
 #include "hooks/ultrawide_hook.h"
+#include "hooks/level_finish_hook.h"
 #include "hooks/where_hook.h"
 #include "dev/gpu_diagnostics.h"
 #include "game/controller_picture.h"
@@ -210,6 +211,8 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::dev::InstallCrashReport(runtime()->memory());
     // And where the player was (the level and position), in the log and with a problem note.
     giantsrecomp::InstallWhere(game_data_root_);
+    // The Soul Gem run's story levels (level_finish_hook.cpp tells it when one is finished).
+    giantsrecomp::InstallLevelFinish();
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
     skylanders::RegisterAchievementsMenu(
         imgui_drawer(), immediate_drawer(), &app_context(), runtime(),
