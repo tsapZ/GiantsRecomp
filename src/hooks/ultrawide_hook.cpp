@@ -36,11 +36,20 @@
 // present_letterbox on just for that time, not saved). BinkOpen's header hook
 // (intro_skip_hook.cpp) marks the start, the start of BinkClose (sub_82155B08, called only from the
 // game's movie close sub_82334CB0, which then clears the movie's handle) the end.
+//
+// A figure's arrival: the portal screens and the arrival show a stage built for 16:9, whose
+// camera (sub_8219F8A8) takes its aspect from the UI screen object's width every frame; wide, the
+// stage's walls ended short of the window's sides. While the portal script is in such a state
+// (portal_prompt_watch.cpp), the bars come on as for a movie, the FOV hook leaves the camera alone
+// and the width goes back to the game's own; the switch writes the width itself, since the UI
+// camera's set-up (the HUD hook's spot) doesn't run then. Found 2026-11-29: at
+// --ultrawide_hud=false the stage filled the 16:9; pictures every 0.4 s against the states.
 
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #include "ultrawide_hook.h"
@@ -66,10 +75,32 @@ REXCVAR_DEFINE_BOOL(ultrawide_hud, true, "Graphics",
 
 namespace {
 
-// True while a movie plays with the presenter's bars turned on for it; the aspect setting it
-// changed for that, to put back.
-std::atomic<bool> g_movie_bars{false};
-std::atomic<bool> g_movie_actual_aspect{true};
+// Why the presenter shows black bars at the sides right now (bits of g_bars, guarded by
+// g_bars_mutex; a movie and an arrival can overlap), and the aspect setting changed for them, to
+// put back when the last reason ends.
+constexpr uint32_t kBarsMovie = 1, kBarsArrival = 2;
+std::mutex g_bars_mutex;
+uint32_t g_bars = 0;
+bool g_bars_actual_aspect = true;
+// True while a figure's arrival shows with bars: the hooks then leave the 16:9 frame as it is.
+std::atomic<bool> g_arrival_bars{false};
+// The UI's screen object (UltrawideHudHook's r11; one in this game, the same in every run) and its
+// width before anything was written to it.
+std::atomic<uint32_t> g_screen_object{0};
+std::atomic<float> g_own_width{0};
+
+float LoadFloat(const uint8_t* p) {
+  const uint32_t bits = rex::memory::load_and_swap<uint32_t>(p);
+  float v;
+  std::memcpy(&v, &bits, 4);
+  return v;
+}
+
+void StoreFloat(uint8_t* p, float v) {
+  uint32_t bits;
+  std::memcpy(&bits, &v, 4);
+  rex::memory::store_and_swap<uint32_t>(p, bits);
+}
 
 constexpr double kGameAspect = 16.0 / 9.0;
 
@@ -93,23 +124,80 @@ bool UltrawideActive() {
   return REXCVAR_GET(ultrawide_fov) && WindowAspect() > kGameAspect * 1.01;
 }
 
+namespace {
+
+// Bars at the sides for `reason` on or off; true if `reason` now has them.
+bool SetBars(uint32_t reason, bool on) {
+  std::lock_guard lock(g_bars_mutex);
+  const uint32_t before = g_bars;
+  if (on && (before & reason)) return true;
+  if (!on && !(before & reason)) return false;
+  if (on && !before) {
+    // Only when the picture fills the wider window (the app turned the bars off for ultrawide).
+    if (!UltrawideActive() || REXCVAR_GET(present_letterbox)) return false;
+    // The presenter takes the frame's aspect from the window's size (present_use_actual_aspect),
+    // so the 16:9 frame counts as wide as the window: off for this time, the console's 16:9
+    // video mode then gives the aspect and present_letterbox the bars (not saved).
+    g_bars_actual_aspect = rex::cvar::Query<bool>("present_use_actual_aspect");
+    rex::cvar::SetFlagByName("present_use_actual_aspect", "false");
+    rex::cvar::SetFlagByName("present_letterbox", "true");
+  }
+  g_bars = on ? before | reason : before & ~reason;
+  if (before && !g_bars) {
+    rex::cvar::SetFlagByName("present_letterbox", "false");
+    rex::cvar::SetFlagByName("present_use_actual_aspect", g_bars_actual_aspect ? "true" : "false");
+  }
+  return on;
+}
+
+}  // namespace
+
+bool UltrawideWideNow() {
+  return UltrawideActive() && !g_arrival_bars.load(std::memory_order_relaxed);
+}
+
+namespace {
+
+// The UI screen object's width as it should be now: the window's aspect at the UI's height while
+// the HUD widens, else the game's own. From the HUD hook every frame the UI's camera is set up,
+// and from the arrival switch: that set-up doesn't run while a portal screen or an arrival shows
+// (the HUD is off then), while the stage's camera (sub_8219F8A8, lfs f31,180 at 0x8219FA2C) and
+// the UI layout read the width every frame. Returns the width written, or 0 if none.
+float SetScreenWidth() {
+  const uint32_t object = g_screen_object.load(std::memory_order_relaxed);
+  const float own = g_own_width.load(std::memory_order_relaxed);
+  if (!object || own <= 0) return 0;
+  uint8_t* screen = rex::system::kernel_state()->memory()->virtual_membase() + object;
+  const float width = LoadFloat(screen + 180), height = LoadFloat(screen + 184);
+  float want = own;
+  if (REXCVAR_GET(ultrawide_hud) && UltrawideWideNow() && height > 0) {
+    want = float(double(height) * WindowAspect());
+  }
+  if (want == width) return 0;
+  StoreFloat(screen + 180, want);
+  return want;
+}
+
+}  // namespace
 
 void MovieOpened(uint32_t width, uint32_t height) {
-  // Only when the picture fills the wider window (the app turned the bars off for ultrawide).
-  if (!UltrawideActive() || REXCVAR_GET(present_letterbox) || g_movie_bars.exchange(true)) return;
-  // The presenter takes the frame's aspect from the window's size (present_use_actual_aspect),
-  // so the 16:9 frame counts as wide as the window: off for the movie, the console's 16:9 video
-  // mode then gives the aspect and present_letterbox the bars.
-  g_movie_actual_aspect = rex::cvar::Query<bool>("present_use_actual_aspect");
-  rex::cvar::SetFlagByName("present_use_actual_aspect", "false");
-  rex::cvar::SetFlagByName("present_letterbox", "true");
-  REXLOG_INFO("Ultrawide: movie {}x{} with bars at the sides", width, height);
+  if (SetBars(kBarsMovie, true)) {
+    REXLOG_INFO("Ultrawide: movie {}x{} with bars at the sides", width, height);
+  }
 }
 
 void MovieClosed() {
-  if (!g_movie_bars.exchange(false)) return;
-  rex::cvar::SetFlagByName("present_letterbox", "false");
-  rex::cvar::SetFlagByName("present_use_actual_aspect", g_movie_actual_aspect ? "true" : "false");
+  SetBars(kBarsMovie, false);
+}
+
+void FigureArrivalShowing(bool showing) {
+  const bool bars = SetBars(kBarsArrival, showing);
+  g_arrival_bars.store(bars, std::memory_order_relaxed);
+  const float width = SetScreenWidth();
+  static std::atomic<bool> logged{false};
+  if (bars && !logged.exchange(true)) {
+    REXLOG_INFO("Ultrawide: a figure's arrival in 16:9 with bars at the sides (UI width {})", width);
+  }
 }
 
 }  // namespace giantsrecomp
@@ -121,7 +209,7 @@ void UltrawideFovHook(PPCRegister& f1, PPCRegister& f2, PPCRegister& f3) {
   if (!logged.exchange(true)) {
     REXLOG_INFO("Ultrawide: camera FOV h {} v {}, aspect {}", f1.f64, f2.f64, f3.f64);
   }
-  if (!giantsrecomp::UltrawideActive() || f3.f64 <= 0) return;
+  if (!giantsrecomp::UltrawideWideNow() || f3.f64 <= 0) return;
   const double wide = WindowAspect();
   if (wide <= f3.f64) return;
   const double scale = wide / f3.f64;
@@ -136,31 +224,18 @@ void UltrawideFovHook(PPCRegister& f1, PPCRegister& f2, PPCRegister& f3) {
 // +184 its height.
 void UltrawideHudHook(PPCRegister& r11) {
   if (!r11.u32) return;
-  uint8_t* screen = rex::system::kernel_state()->memory()->virtual_membase() + r11.u32;
-  auto load = [](const uint8_t* p) {
-    const uint32_t bits = rex::memory::load_and_swap<uint32_t>(p);
-    float v;
-    std::memcpy(&v, &bits, 4);
-    return v;
-  };
-  auto store = [](uint8_t* p, float v) {
-    uint32_t bits;
-    std::memcpy(&bits, &v, 4);
-    rex::memory::store_and_swap<uint32_t>(p, bits);
-  };
-  // The game's own width: what the field holds unless it is the one written here.
-  static float own_width = 0, written = 0;
-  const float width = load(screen + 180), height = load(screen + 184);
-  if (width != written || own_width == 0) own_width = width;
-  float want = own_width;
-  if (REXCVAR_GET(ultrawide_hud) && giantsrecomp::UltrawideActive() && height > 0) {
-    want = float(double(height) * WindowAspect());
+  // The game's own width: what the field holds the first time, before anything was written to it
+  // (taken once; later it holds what was written here).
+  if (g_own_width.load(std::memory_order_relaxed) == 0) {
+    const uint8_t* screen = rex::system::kernel_state()->memory()->virtual_membase() + r11.u32;
+    g_own_width.store(LoadFloat(screen + 180), std::memory_order_relaxed);
   }
-  if (want == width) return;
-  store(screen + 180, want);
-  written = want;
+  g_screen_object.store(r11.u32, std::memory_order_relaxed);
+  const float width = giantsrecomp::SetScreenWidth();
   static std::atomic<bool> logged{false};
-  if (!logged.exchange(true)) REXLOG_INFO("Ultrawide: UI screen {} x {} -> {} wide", width, height, want);
+  if (width > 0 && !logged.exchange(true)) {
+    REXLOG_INFO("Ultrawide: UI screen {} wide -> {} wide", g_own_width.load(), width);
+  }
 }
 
 // At the start of BinkClose (sub_82155B08): the movie is over (or skipped).

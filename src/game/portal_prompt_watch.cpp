@@ -48,6 +48,7 @@
 #include <rex/system/xmemory.h>
 #include <rex/types.h>
 
+#include "../hooks/ultrawide_hook.h"
 #include "portal_rex/portal_menu.h"
 
 namespace giantsrecomp {
@@ -65,7 +66,9 @@ constexpr std::string_view kErrorVariable = "portal error string";
 constexpr std::string_view kStateVariable = "current state name";
 constexpr std::string_view kPortalStatePrefix = "Portal Control - ";
 // The states of a figure sequence: a portal screen ("Portal Control - Portal ...", which also
-// covers "Portal Init") or a figure coming in.
+// covers "Portal Init") or a figure coming in. Both show the arrival's stage, the portal screens
+// behind their text (pictures every 0.4 s against these states, 2026-11-29); "World Entry" leaves
+// it for the level.
 constexpr std::string_view kBusyStatePrefixes[] = {"Portal Control - Portal",
                                                    "Portal Control - Magic Moment"};
 // The view of physical memory the game's heap is in (the other two alias it); 64 KB pages.
@@ -218,6 +221,7 @@ void Watch(rex::memory::Memory* memory) {
   Variables vars;
   std::optional<Clock::time_point> last_scan;
   std::string last_error, last_state;
+  bool arrival_shown = false;
   std::optional<uint32_t> waiting_for;  // player whose prompt is up
   Clock::time_point since{};
   bool opened = false;
@@ -248,8 +252,14 @@ void Watch(rex::memory::Memory* memory) {
       REXLOG_INFO("Portal prompt: state \"{}\"", state);
       last_state = state;
     }
-    g_active.store(std::any_of(std::begin(kBusyStatePrefixes), std::end(kBusyStatePrefixes),
-                               [&](std::string_view prefix) { return state.starts_with(prefix); }));
+    const bool busy = std::any_of(std::begin(kBusyStatePrefixes), std::end(kBusyStatePrefixes),
+                                  [&](std::string_view prefix) { return state.starts_with(prefix); });
+    g_active.store(busy);
+    // The arrival's stage on screen: in 16:9 with bars on a wider window (ultrawide_hook).
+    if (busy != arrival_shown) {
+      FigureArrivalShowing(busy);
+      arrival_shown = busy;
+    }
     const ErrorAction* action = FindError(error);
 
     if (action && !action->ask) {

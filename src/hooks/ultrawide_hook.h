@@ -15,4 +15,12 @@ bool UltrawideActive();
 void MovieOpened(uint32_t width, uint32_t height);
 void MovieClosed();
 
+// A figure's arrival on its stage starts or ends (the portal script's state, portal_prompt_watch):
+// with ultrawide active it shows in 16:9 with bars at the sides, as the console shows it (the
+// stage is built for 16:9; wider, its walls end short of the window's sides).
+void FigureArrivalShowing(bool showing);
+
+// UltrawideActive and no arrival showing in 16:9: whether the camera and the HUD widen now.
+bool UltrawideWideNow();
+
 }  // namespace giantsrecomp

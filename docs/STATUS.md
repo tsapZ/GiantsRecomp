@@ -230,6 +230,18 @@ Updated at the end of every session. Only record what a build actually did.
   Start: BinkOpen's header hook; end: a hook at the start of BinkClose (sub_82155B08, called only
   from the game's movie close). Checked by script in a 2560x1080 window with skip_intro off: the
   logos 16:9 in the middle, the screen after them fills the window again.
+- **A figure's arrival on ultrawide** (2026-11-29): when a figure comes onto the portal, Giants
+  shows it on a stage built for 16:9; wider, its walls ended short of the window's sides with the
+  sky behind them. The stage's camera (sub_8219F8A8) takes its aspect and distance from the UI
+  screen object's width every frame, which the HUD hook had made 1707. While the portal script is
+  in a figure sequence (portal_prompt_watch: "Portal Control - Portal ..." and "- Magic Moment
+  ...", whose screens all show the stage), the camera, the UI and that width keep the console's
+  16:9 and the presenter shows bars at the sides, as for the movies; from "World Entry" on the
+  picture fills the window again. The width is set by the switch itself: the UI camera's set-up,
+  where the HUD hook writes it, doesn't run while those screens show. Found with a run at
+  `--ultrawide_hud=false` (the stage filled the 16:9) and pictures every 0.4 s against the
+  states. The horned head at the top left during an arrival is the game's save icon (it saves the
+  new figure), shown at 16:9 too.
 
 ## 2026-10-22: session log (night)
 
