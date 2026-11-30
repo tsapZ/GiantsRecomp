@@ -1,5 +1,6 @@
-// A Soul Gem picked up, from Giants' own scripts (Core of Light #71, the Soul Gem run). For now only a log line, to be
-// checked against a real pickup before the run uses it.
+// A Soul Gem picked up, from Giants' own scripts (Core of Light #71, the Soul Gem run): a log line, and the Skylander
+// the level's gem frees in a run (skylanders::SoulGemFromScript). The log line was checked against a real pickup
+// (#71, 2026-11-21 08:36: one line in Level_213_Tutotial, the slot saved right after).
 //
 // Why the scripts: the movie the lib watches (soul_gems.h, movies\<Name>.mov) opens only when the player says Yes to
 // the preview, and Giants asks. The gem object's script (C:/tfb/Content/Levels/Includes/Scripts/ChampionUpgradeToken.ai,
@@ -18,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -28,6 +30,7 @@
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "portal_rex/soul_gems.h"
 #include "hooks/script_objects.h"
 
 namespace {
@@ -78,6 +81,40 @@ bool IsGemMacro(uint8_t* base, uint32_t def) {
   return true;
 }
 
+// Which Skylander a story level's gem frees. Giants has one Soul Gem per story level, for its sixteen new Skylanders.
+// The level files' chapters: the game's own level select, two script lists of 20 in the same order (chapter names
+// and level files, the dev kit's level_select_lists.py on a Level_214 snapshot, 2026-11-21); each chapter's gem from
+// the GamesRadar and SegmentNext guides; chapter 1's (Shroomboom, Level_213_Tutotial) matches the real pickup.
+struct LevelGem {
+  const char* level;  // as dev/where.h names it
+  const char* skylander;
+};
+constexpr LevelGem kLevelGems[] = {
+    {"Level_213_Tutotial", "Shroomboom"},       // 1 Time of the Giants
+    {"Level_214_Tutotial_2", "Hot Head"},       // 2 Junkyard Isles
+    {"Level_201", "Hot Dog"},                   // 3 Rumbletown
+    {"Level_205_PirateCards", "Swarm"},         // 4 Cutthroat Carnival
+    {"Level_208_Ice", "Thumpback"},             // 5 Glacier Gully
+    {"Level_209_GiantRobot", "Bouncer"},        // 6 Secret Vault of Secrets
+    {"Level_210_TheVillage", "Pop Fizz"},       // 7 Wilikin Village
+    {"Level_206", "Crusher"},                   // 8 Troll Home Security
+    {"Level_215_Enter_Arkus", "Ninjini"},       // 9 Kaos' Castle
+    {"Level_212_Defend_the_Ship", "Fright Rider"},  // 10 Aerial Attack!
+    {"Level_203_The_Machine", "Sprocket"},      // 11 Drill-X's Big Rig
+    {"Level_200", "Tree Rex"},                  // 12 Molekin Mountain
+    {"Level_204_Choices", "Eye-Brawl"},         // 13 The Oracle
+    {"Level_202_ArkeyanCopter", "Jet-Vac"},     // 14 The Autogyro Adventure
+    {"Level_207_Arkus_Adventure", "Chill"},     // 15 Lost City of Arkus
+    {"Level_211_Final_Level", "Flashwing"},     // 16 Bringing Order to Chaos!
+};
+
+const char* GemOfLevel(const std::string& level) {
+  for (const LevelGem& g : kLevelGems) {
+    if (level == g.level) return g.skylander;
+  }
+  return nullptr;
+}
+
 void MacroUsed(uint8_t* base, uint32_t op) {
   if (op < 0x10000 || op > 0xFFFFFF00u) return;
   const uint32_t def = rex::memory::load_and_swap<uint32_t>(base + op + 0x3C);
@@ -98,8 +135,11 @@ void MacroUsed(uint8_t* base, uint32_t op) {
   if (def < 0x10000 || !IsGemMacro(base, def)) return;
   // At most 60 lines per session (Giants has 16 gems): a wrong match can't fill the log.
   if (g_told.fetch_add(1, std::memory_order_relaxed) >= 60) return;
-  REXLOG_INFO("Soul Gem (script): picked up in {} (Check Soul Gem Achievement)", skylanders::dev::CurrentLevel());
+  const std::string level = skylanders::dev::CurrentLevel();
+  REXLOG_INFO("Soul Gem (script): picked up in {} (Check Soul Gem Achievement)", level);
   skylanders::dev::LogPlace("Soul Gem picked up");
+  // The Skylander, for a Soul Gem run (outside a run only the lib's log line and its list).
+  if (const char* skylander = GemOfLevel(level)) skylanders::SoulGemFromScript(skylander);
 }
 
 }  // namespace
