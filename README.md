@@ -118,11 +118,11 @@ story levels load without a crash. Nobody has played the whole game to the end y
 Mode needs two controllers. If something breaks, please [tell
 me](https://github.com/tsapZ/GiantsRecomp/issues/new/choose).
 
-**What's tested** (as of 2026-11-12):
+**What's tested** (as of 2026-12-02):
 
 | | |
 |---|---|
-| Every story level loads | all 24, by script |
+| Every story level loads | all 24, by script, last on 2026-12-01 |
 | Played by hand | not much yet; the start of Chapter 1 by script |
 | Real USB portal | not confirmed yet ([#12](https://github.com/tsapZ/GiantsRecomp/issues/12)): tell me if yours works |
 | Two players | player 2 joins, by script; Battle Mode with two controllers is still to do |
