@@ -330,7 +330,7 @@ name = "MovieEndCheckHook"
 registers = ["r31"]
 
 # sub_82246390 asks the object in the global 0x82673738 (lwz r10,14136(r8)) a question: it copies ten doubles from
-# its +120, calls an entry of its table and returns a float in f1, or the default f31 (the float at 0x820D0124) when
+# the buffer its +120 points to, calls an entry of its table and returns a float in f1, or the default f31 (the float at 0x820D0124) when
 # nothing was found. Found 2026-12-03 in the night test round's first sweep of the Heroic Challenges: in 9 of 9 runs a
 # challenge level crashed within a second of being asked for, reading guest 0x78 (the global was 0: sub_822433F8 makes
 # the object, sub_82244120 tears it down around a level change). Safe: the hook returns only while the global is 0,

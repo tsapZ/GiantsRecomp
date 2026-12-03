@@ -3,7 +3,7 @@
 // of guest 0x78 in sub_82246390 (call chain sub_821AC838 <- sub_821C68D0).
 //
 // sub_82246390 asks an object held in the global 0x82673738 (lis r8,-32153; lwz r10,14136(r8)) something: it copies
-// ten doubles from that object's +120 (lwz r11,120(r10), the faulting read), calls an entry of a table in it (+128,
+// ten doubles from the buffer that object's +120 points to (lwz r11,120(r10), the faulting read), calls an entry of a table in it (+128,
 // +2736) and returns a float in f1, or, when the call found nothing, the default f31 (lfs f31,612(r31) with
 // r31 = 0x820CFEC0, so the float at 0x820D0124). The global is written in two places: sub_822433F8 makes the object
 // (stw r29,14136(r11)) and sub_82244120 stores another value (stw r27,14136(r28)), so it is torn down and made anew
