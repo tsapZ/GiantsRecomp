@@ -31,6 +31,7 @@
 
 #include "dev/where.h"
 #include "portal_rex/soul_gems.h"
+#include "archipelago/ap_script_trace.h"
 #include "archipelago/ap_state.h"
 #include "hooks/script_objects.h"
 
@@ -133,6 +134,7 @@ void MacroUsed(uint8_t* base, uint32_t op) {
                      : std::string("?"));
   }
 #endif
+  giantsrecomp::ap::TraceMacroUse(base, def);  // archipelago_script_trace only
   if (def < 0x10000 || !IsGemMacro(base, def)) return;
   // At most 60 lines per session (Giants has 16 gems): a wrong match can't fill the log.
   if (g_told.fetch_add(1, std::memory_order_relaxed) >= 60) return;

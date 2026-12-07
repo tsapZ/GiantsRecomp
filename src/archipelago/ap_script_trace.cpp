@@ -1,0 +1,144 @@
+// A log of the game's script macros that collect things (ap_script_trace.h).
+//
+// The global scripts (permanent\global.bld, listed with skylanders-giants-ap tools/disc/strings.py
+// on 2026-12-07) keep every collectible through "Save - Collection Get/Set - <kind>" (Hat
+// Collectable "hat id", Card "card id", Lucky Charm "charm id", Legendary Treasure, Story Tablet,
+// Fairy Token, Champion Token, UpgradeOTron Widget "widget id"), the level objectives (stars)
+// through "Save - Completion Get/Set Objective Complete" ("objective index") and "Game - Objective
+// Completed", chests through "Loot - Set Treasure Chest Value", the challenges through "System -
+// Get Challenge Reward". A Get/Set macro is used to read as well as to write, so the use alone
+// isn't a pickup: the Soul Gem's was found by the macro its pickup script uses right after it
+// (soul_gem_hook.cpp). This log shows those orders in play: each use of a macro of the list below
+// with the level, and the names of the parameters bound for it.
+//
+// The definition's name is compared once per definition and the answer kept (as soul_gem_hook.cpp
+// does, for the same reason: this runs for every macro use of every script). Off by default; with it
+// off each call is one setting read.
+
+#include "archipelago/ap_script_trace.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+
+#include <rex/cvar.h>
+#include <rex/logging.h>
+#include <rex/memory/utils.h>
+
+#include "dev/where.h"
+
+REXCVAR_DEFINE_BOOL(archipelago_script_trace, false, "Archipelago",
+                    "Developer: log the game's collection, objective and challenge script macros as they "
+                    "run, to find the signal for each Archipelago check");
+
+namespace giantsrecomp::ap {
+namespace {
+
+constexpr std::string_view kPrefixes[] = {
+    "Save - Collection Get/Set",
+    "Save - Completion Get/Set",
+    "Save - Toy Collection - Collect Toy",
+    "Save - Check/Set Expansion Level Unlocked",
+    "Save - Get Adventure Stars",
+    "Save - Accolade Check",
+    "Game - Objective Completed",
+    "Objective Just Complete",
+    "System - Level Objective Check Macro",
+    "System - Objective On Complete Macro",
+    "Loot - Set Treasure Chest Value",
+    "Loot - Start Collection Sequence",
+    "System - Get Challenge Reward",
+    "System - Specify Challenge Reward",
+    "System - Achievements",
+    "Store Purchase",
+    "Card Game - Rewards",
+    "Card Game - Unique Reward",
+    "Portal - Display Location Piece Unlock",
+    "Portal - Set/Clear Heroic Challenge Keep Tag",
+};
+
+bool GuestHeap(uint32_t a) { return a >= 0x40000000u && a <= 0xBFFFFF00u; }
+
+// The name at a tagged pointer, up to 120 bytes, when it lies in the guest's heap or image.
+std::string_view NameAt(const uint8_t* base, uint32_t name) {
+  name &= ~1u;
+  if (!GuestHeap(name)) return {};
+  const auto* text = reinterpret_cast<const char*>(base + name);
+  return std::string_view(text, strnlen(text, 120));
+}
+
+bool Interesting(std::string_view name) {
+  for (std::string_view p : kPrefixes) {
+    if (name.substr(0, p.size()) == p) return true;
+  }
+  return false;
+}
+
+// Per definition (its address and name pointer together, as soul_gem_hook.cpp): 1 interesting, 2 not.
+std::array<std::atomic<uint64_t>, 8192> g_keys{};
+std::array<std::atomic<uint8_t>, 8192> g_answers{};
+
+bool InterestingDef(const uint8_t* base, uint32_t def, std::string_view* name_out) {
+  const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + def + 8);
+  const uint64_t key = (uint64_t(def) << 32) | name;
+  const size_t slot = (def >> 2) % g_keys.size();
+  if (g_keys[slot].load(std::memory_order_relaxed) == key) {
+    const uint8_t answer = g_answers[slot].load(std::memory_order_relaxed);
+    if (answer == 2) return false;
+    if (answer == 1) {
+      *name_out = NameAt(base, name);
+      return true;
+    }
+  }
+  const std::string_view text = NameAt(base, name);
+  const bool yes = Interesting(text);
+  g_answers[slot].store(yes ? 1 : 2, std::memory_order_relaxed);
+  g_keys[slot].store(key, std::memory_order_relaxed);
+  *name_out = text;
+  return yes;
+}
+
+std::mutex g_mutex;
+int g_lines = 0;
+std::string g_last;
+std::chrono::steady_clock::time_point g_last_at;
+
+// One line, unless it repeats the last within a second (a menu reads the same bit every frame), and
+// at most 20000 a session.
+void Line(std::string text) {
+  std::lock_guard lock(g_mutex);
+  const auto now = std::chrono::steady_clock::now();
+  if (text == g_last && now - g_last_at < std::chrono::seconds(1)) {
+    g_last_at = now;
+    return;
+  }
+  if (++g_lines > 20000) return;
+  g_last = text;
+  g_last_at = now;
+  REXLOG_INFO("AP trace: {}", text);
+}
+
+}  // namespace
+
+void TraceMacroUse(uint8_t* base, uint32_t def) {
+  if (!REXCVAR_GET(archipelago_script_trace) || !GuestHeap(def)) return;
+  std::string_view name;
+  if (!InterestingDef(base, def, &name)) return;
+  Line("use \"" + std::string(name) + "\" in " + skylanders::dev::CurrentLevel());
+}
+
+void TraceParameter(uint8_t* base, uint32_t param) {
+  if (!REXCVAR_GET(archipelago_script_trace) || !GuestHeap(param)) return;
+  const uint32_t macro = rex::memory::load_and_swap<uint32_t>(base + param + 0x38);
+  if (!GuestHeap(macro)) return;
+  std::string_view name;
+  if (!InterestingDef(base, macro, &name)) return;
+  const std::string_view param_name = NameAt(base, rex::memory::load_and_swap<uint32_t>(base + param + 0x1C));
+  Line("  param \"" + std::string(param_name) + "\" of \"" + std::string(name) + "\"");
+}
+
+}  // namespace giantsrecomp::ap

@@ -29,6 +29,7 @@
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 
+#include "archipelago/ap_script_trace.h"
 #include "archipelago/ap_state.h"
 #include "hooks/where_hook.h"
 #include "portal_rex/portal_menu.h"
@@ -129,6 +130,7 @@ void ParameterBound(uint8_t* base, uint32_t param) {
 #if defined(SKYLANDERS_DEVKIT)
   LogMacro(base, param);
 #endif
+  giantsrecomp::ap::TraceParameter(base, param);  // archipelago_script_trace only
   const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + param + 0x1C) & ~1u;
   if (name < 0x10000 || base[name] != kParameter[0] ||
       std::strncmp(reinterpret_cast<const char*>(base + name), kParameter, sizeof(kParameter)) != 0) {
