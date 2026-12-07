@@ -19,17 +19,6 @@ Updated at the end of every session. Only record what a build actually did.
 | Frame rate | 30 FPS by default as on the console; `frame_rate_limit` (F4 > Bildrate) gives 60.0 and 143.9 FPS on the title screen, 96-97 FPS in the first level with 144 (scale 2); walking speed and the intro's pace unchanged |
 | Audio | works; the game mixes real 5.1: voices on the center, bass effects on the LFE, the rear channels in use (measured 2026-10-20 with a temporary per-channel peak log of the guest's 6-channel render frames). With Windows' output device set to 5.1 the SDK passes the six channels through, otherwise it folds them to stereo |
 
-## 2026-12-07: Archipelago, session log (branch `archipelago`)
-
-- **Built** (Release, c118d11 with skylanders-portal ad30ab3, no errors): the Skylanders Giants
-  Client link (`src/archipelago/ap_bridge`), Archipelago pop-ups in the hint style (`ap_popup`),
-  and figure locks through skylanders-portal's new outside lock (`run_rules.h SetOutsideLock`).
-  Not run yet: pop-ups and locks are unconfirmed in play.
-- **Confirmed in play** (build fa2adb1): checks for Chapter 1's Soul Gem and finish, the Legendary
-  Treasure in Chapters 1 and 2, and the achievement Chain Champ (the unlock callback).
-- **Built, not confirmed:** chests (46797c0), hats, Story Scrolls, Winged Sapphires.
-- The locks only hold in the portal menu; a real USB portal's figures aren't checked.
-
 ## 2026-10-20: session log
 
 - **Own repository** (the owner's call: every game done by us, each playable on its own and later
@@ -933,3 +922,14 @@ above and docs/roadmap.md.
 ## 2026-12-06: shared libraries
 
 - Spyro's Adventure's chase figures in Create; the log says why a figure file wasn't placed; a Trap Team portal's speaker no longer drops to the PC; player 3's ring in the world and a gather button (Spyro's Adventure); automatic button prompts follow the controller used last; button combinations pressed at once no longer reach the game.
+
+## 2026-12-07: Archipelago, session log (branch `archipelago`)
+
+- **Built** (Release, c118d11 with skylanders-portal ad30ab3, no errors): the Skylanders Giants
+  Client link (`src/archipelago/ap_bridge`), Archipelago pop-ups in the hint style (`ap_popup`),
+  and figure locks through skylanders-portal's new outside lock (`run_rules.h SetOutsideLock`).
+  Not run yet: pop-ups and locks are unconfirmed in play.
+- **Confirmed in play** (build fa2adb1): checks for Chapter 1's Soul Gem and finish, the Legendary
+  Treasure in Chapters 1 and 2, and the achievement Chain Champ (the unlock callback).
+- **Built, not confirmed:** chests (46797c0), hats, Story Scrolls, Winged Sapphires.
+- The locks only hold in the portal menu; a real USB portal's figures aren't checked.
