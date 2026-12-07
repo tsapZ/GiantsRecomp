@@ -20,6 +20,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -166,7 +168,8 @@ void TraceParameterValue(uint8_t* base, uint32_t param, uint32_t value) {
     const uint32_t literal = rex::memory::load_and_swap<uint32_t>(base + stack + 0x20);
     float as_float = 0;
     std::memcpy(&as_float, &literal, 4);
-    what = "literal " + std::to_string(int32_t(literal)) + " (float " + std::to_string(as_float) + ")";
+    what = "literal " + std::to_string(int32_t(literal));
+    if (literal > 0x00FFFFFFu && literal != 0xFFFFFFFFu) what += " (float " + std::to_string(as_float) + ")";
   } else if (count <= 16) {
     const uint32_t items = rex::memory::load_and_swap<uint32_t>(base + stack + 0x14);
     if (!GuestHeap(items)) return;
@@ -174,12 +177,56 @@ void TraceParameterValue(uint8_t* base, uint32_t param, uint32_t value) {
     for (uint32_t i = 0; i < count; ++i) {
       const uint32_t item = rex::memory::load_and_swap<uint32_t>(base + items + 4 * i);
       if (!GuestHeap(item)) break;
-      what += (i ? "." : " ") + std::string(NameAt(base, rex::memory::load_and_swap<uint32_t>(base + item + 0x1C)));
+      std::string_view part = NameAt(base, rex::memory::load_and_swap<uint32_t>(base + item + 0x1C));
+      char fallback[16];
+      if (part.empty() || part.size() > 100) {
+        std::snprintf(fallback, sizeof fallback, "@%08X", item);
+        part = fallback;
+      }
+      what += (i ? "." : " ") + std::string(part);
     }
   } else {
     return;
   }
   Line("  value \"" + std::string(param_name) + "\" of \"" + std::string(name) + "\" = " + what);
+}
+
+namespace {
+
+bool PickupWord(std::string_view name) {
+  static constexpr std::string_view kWords[] = {"chest", "treasure", "hat", "tablet", "scroll", "fairy",
+                                                "charm", "sapphire", "gem", "card", "stone", "objective",
+                                                "star", "collected", "found", "widget", "challenge"};
+  std::string lower(name.substr(0, 120));
+  for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  for (std::string_view w : kWords) {
+    if (lower.find(w) != std::string::npos) return true;
+  }
+  return false;
+}
+
+std::array<std::atomic<uint64_t>, 8192> g_var_keys{};
+std::array<std::atomic<uint8_t>, 8192> g_var_answers{};
+
+}  // namespace
+
+void TraceAssignment(uint8_t* base, uint32_t target) {
+  if (!REXCVAR_GET(archipelago_script_trace) || !GuestHeap(target)) return;
+  const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + target + 0x1C);
+  const uint64_t key = (uint64_t(target) << 32) | name;
+  const size_t slot = (target >> 2) % g_var_keys.size();
+  std::string_view text;
+  if (g_var_keys[slot].load(std::memory_order_relaxed) == key) {
+    if (g_var_answers[slot].load(std::memory_order_relaxed) == 2) return;
+    text = NameAt(base, name);
+  } else {
+    text = NameAt(base, name);
+    const bool yes = !text.empty() && PickupWord(text);
+    g_var_answers[slot].store(yes ? 1 : 2, std::memory_order_relaxed);
+    g_var_keys[slot].store(key, std::memory_order_relaxed);
+    if (!yes) return;
+  }
+  Line("set \"" + std::string(text) + "\" in " + skylanders::dev::CurrentLevel());
 }
 
 }  // namespace giantsrecomp::ap
