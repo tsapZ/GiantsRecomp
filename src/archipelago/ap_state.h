@@ -36,6 +36,7 @@ bool Check(std::string_view location);
 // The game's signals, as the hooks see them; each turns into its check.
 void LevelFinished(std::string_view level);        // "<chapter>: Complete"
 void SoulGemPickedUp(std::string_view level);      // "<chapter>: Soul Gem"
+void AchievementUnlocked(uint32_t id);              // "Achievement: <name>" (Achievementsanity)
 
 // Whether a location (by name) was checked already. Any thread.
 bool IsChecked(std::string_view location);

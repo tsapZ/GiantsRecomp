@@ -110,6 +110,15 @@ bool IsChecked(std::string_view location) {
   return id && g_checked_set.count(id);
 }
 
+void AchievementUnlocked(uint32_t id) {
+  for (const Achievement& a : kAchievements) {
+    if (a.id == id) {
+      Check(std::string("Achievement: ") + a.name);
+      return;
+    }
+  }
+}
+
 std::vector<int64_t> CheckedLocations() {
   std::lock_guard lock(g_mutex);
   return g_checked;

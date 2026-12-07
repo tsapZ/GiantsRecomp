@@ -25,6 +25,8 @@
 
 #include "dev/input_script.h"
 #include "dev/write_watch.h"
+#include <rex/system/achievement_manager.h>
+
 #include "archipelago/ap_state.h"
 #include "hooks/ultrawide_hook.h"
 #include "hooks/level_finish_hook.h"
@@ -216,6 +218,11 @@ class GiantsrecompApp : public rex::ReXApp {
     giantsrecomp::InstallLevelFinish();
     // Archipelago: the checks found so far (off unless `archipelago` is on).
     giantsrecomp::ap::Install(user_data_root());
+    // Achievementsanity: each first unlock (the SDK's unlock callback, on the game's thread). The
+    // unlock store is shared with normal play, so an achievement unlocked before doesn't fire again;
+    // a store per Archipelago slot comes with the client.
+    achievements().RegisterUnlockCallback(
+        [](const rex::system::AchievementEvent& e) { giantsrecomp::ap::AchievementUnlocked(e.achievement.id); });
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
     skylanders::RegisterAchievementsMenu(
         imgui_drawer(), immediate_drawer(), &app_context(), runtime(),

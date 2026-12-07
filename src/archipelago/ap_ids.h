@@ -1454,4 +1454,57 @@ inline constexpr Chapter kChapters[] = {
     {0, "Dragon's Peak", "Level_046_Dragon_Expansion"},
 };
 
+struct Achievement {
+  uint32_t id;  // the game's (XGIUserWriteAchievements)
+  const char* name;
+};
+
+inline constexpr Achievement kAchievements[] = {
+    {200, "Rumbletown Ranger"},
+    {201, "Skystones Superstar"},
+    {202, "Glacier Great"},
+    {203, "Vault Victor"},
+    {204, "Wilikin Winner"},
+    {205, "Security Breacher"},
+    {206, "King of the Castle"},
+    {207, "Sky Survivor"},
+    {208, "Drill-X Defeator"},
+    {209, "Molekin Liberator"},
+    {210, "Trial Taker"},
+    {211, "Copter Captain"},
+    {212, "Arkus Adventurer"},
+    {213, "Savior of Skylands!"},
+    {214, "Nightmare Avenger"},
+    {215, "Completionist"},
+    {216, "Elemental Explorer"},
+    {217, "A New Hero"},
+    {218, "1 and 0"},
+    {219, "Great Gladiator!"},
+    {220, "Elemental Enthusiast"},
+    {221, "Chain Champ"},
+    {222, "Log Lifter"},
+    {223, "Skystone Sampler"},
+    {224, "Snowman Slammer"},
+    {225, "Autogyro Pyrotechnician"},
+    {226, "Talker in a Strange Land"},
+    {227, "Cannon Confounder"},
+    {228, "Kaos Buster"},
+    {229, "Mine Menace"},
+    {230, "Pipe Petard"},
+    {231, "Hut Wrecker"},
+    {232, "Column Crusher"},
+    {233, "Pedal to the Metal"},
+    {234, "Freebot Isn't Free"},
+    {235, "Keepin' Cool"},
+    {236, "Skystones Strategist"},
+    {237, "Clean Jersey"},
+    {238, "Soul Surfer"},
+    {239, "Seeker Adept"},
+    {240, "Hint Scholar"},
+    {241, "Fashionista"},
+    {242, "To the Max"},
+    {243, "Upgrade Uniter"},
+    {244, "Spend That Loot!"},
+};
+
 }  // namespace giantsrecomp::ap
