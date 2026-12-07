@@ -147,4 +147,37 @@ void TraceParameter(uint8_t* base, uint32_t param) {
   Line("  param \"" + std::string(param_name) + "\" of \"" + std::string(name) + "\"");
 }
 
+void TraceParameterValue(uint8_t* base, uint32_t param, uint32_t value) {
+  if (!REXCVAR_GET(archipelago_script_trace) || !GuestHeap(param) || !GuestHeap(value)) return;
+  const uint32_t macro = rex::memory::load_and_swap<uint32_t>(base + param + 0x38);
+  if (!GuestHeap(macro)) return;
+  std::string_view name;
+  if (!InterestingDef(base, macro, &name)) return;
+  const std::string_view param_name = NameAt(base, rex::memory::load_and_swap<uint32_t>(base + param + 0x1C));
+  // The layout as nightmare_hook.cpp: a variant's value stack +8; a stack's count +8, its items
+  // +0x14, a literal +0x20; a variable's name +0x1C.
+  const uint32_t stack = rex::memory::load_and_swap<uint32_t>(base + value + 8);
+  if (!GuestHeap(stack)) return;
+  const uint32_t count = rex::memory::load_and_swap<uint32_t>(base + stack + 8);
+  std::string what;
+  if (count == 0) {
+    const uint32_t literal = rex::memory::load_and_swap<uint32_t>(base + stack + 0x20);
+    float as_float = 0;
+    std::memcpy(&as_float, &literal, 4);
+    what = "literal " + std::to_string(int32_t(literal)) + " (float " + std::to_string(as_float) + ")";
+  } else if (count <= 16) {
+    const uint32_t items = rex::memory::load_and_swap<uint32_t>(base + stack + 0x14);
+    if (!GuestHeap(items)) return;
+    what = "variable";
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t item = rex::memory::load_and_swap<uint32_t>(base + items + 4 * i);
+      if (!GuestHeap(item)) break;
+      what += (i ? "." : " ") + std::string(NameAt(base, rex::memory::load_and_swap<uint32_t>(base + item + 0x1C)));
+    }
+  } else {
+    return;
+  }
+  Line("  value \"" + std::string(param_name) + "\" of \"" + std::string(name) + "\" = " + what);
+}
+
 }  // namespace giantsrecomp::ap

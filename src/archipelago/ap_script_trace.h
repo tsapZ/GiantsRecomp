@@ -14,4 +14,9 @@ void TraceMacroUse(uint8_t* base, uint32_t def);
 // +0x1C, its macro at +0x38).
 void TraceParameter(uint8_t* base, uint32_t param);
 
+// From the parameter value hook (nightmare_hook.cpp, 0x821C8990): `value` the ValueRHSVariant
+// about to be bound to `param`. Logs the literal (a Get/Set macro's "collected" -1 reads, other
+// values write) or the variable it comes from.
+void TraceParameterValue(uint8_t* base, uint32_t param, uint32_t value);
+
 }  // namespace giantsrecomp::ap

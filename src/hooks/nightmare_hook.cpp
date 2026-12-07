@@ -34,6 +34,8 @@
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
 
+#include "archipelago/ap_script_trace.h"
+
 REXCVAR_DEFINE_BOOL(nightmare_from_start, false, "Game",
                     "Nightmare difficulty can be picked from the start, without finishing Story Mode "
                     "first (the save is not changed)");
@@ -102,8 +104,9 @@ uint32_t NightmareValue(uint8_t* base, uint32_t param, uint32_t value) {
 }  // namespace
 
 void NightmareParamHook(PPCRegister& r3, PPCRegister& r31) {
-  if (!REXCVAR_GET(nightmare_from_start)) return;
   uint8_t* base = rex::system::kernel_state()->memory()->virtual_membase();
+  giantsrecomp::ap::TraceParameterValue(base, r31.u32, r3.u32);  // archipelago_script_trace only
+  if (!REXCVAR_GET(nightmare_from_start)) return;
   const uint32_t one = NightmareValue(base, r31.u32, r3.u32);
   if (!one) return;
   static bool logged = false;
