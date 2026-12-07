@@ -2,8 +2,10 @@
 // kept on disk until a client hands them to the server. Off unless `archipelago` is on.
 //
 // The hooks only call the functions below; they know nothing of the network. The checks found are
-// kept in <user data>\Archipelago\checks.txt (one "id<TAB>name" per line), so a check found while
-// no client is connected is sent once one is: the server takes a location sent twice as one.
+// kept in the connected slot's folder, <user data>\Archipelago\<seed>_<slot>\checks.txt (one
+// "id<TAB>name" per line; <user data>\Archipelago\checks.txt before any client ever connected), so a
+// check found while the client is away is sent once it is back: the server takes a location sent
+// twice as one.
 
 #pragma once
 
@@ -19,6 +21,10 @@ namespace giantsrecomp::ap {
 
 // Reads the checks found so far; before the game runs.
 void Install(const std::filesystem::path& user_data_root);
+
+// The slot the client connected (ap_bridge.h): checks are kept in <folder>\checks.txt from now on,
+// and the ones found so far for it are read from there. Any thread.
+void UseFolder(const std::filesystem::path& folder);
 
 // Whether the game is played for Archipelago (the setting `archipelago`).
 bool Enabled();

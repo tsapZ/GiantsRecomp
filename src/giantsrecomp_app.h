@@ -27,7 +27,10 @@
 #include "dev/write_watch.h"
 #include <rex/system/achievement_manager.h>
 
+#include "archipelago/ap_bridge.h"
+#include "archipelago/ap_popup.h"
 #include "archipelago/ap_state.h"
+#include "portal_rex/run_rules.h"
 #include "hooks/ultrawide_hook.h"
 #include "hooks/level_finish_hook.h"
 #include "hooks/where_hook.h"
@@ -104,6 +107,8 @@ class GiantsrecompApp : public rex::ReXApp {
 
   void OnShutdown() override {
     giantsrecomp::StopPortalPromptWatch();
+    giantsrecomp::ap::StopBridge();
+    giantsrecomp::ap::ShutdownPopups();
     // The menu's textures belong to the immediate drawer, which goes away right after this.
     skylanders::ShutdownAchievementsMenu();
     skylanders::ShutdownPortalMenu();
@@ -223,6 +228,17 @@ class GiantsrecompApp : public rex::ReXApp {
     // a store per Archipelago slot comes with the client.
     achievements().RegisterUnlockCallback(
         [](const rex::system::AchievementEvent& e) { giantsrecomp::ap::AchievementUnlocked(e.achievement.id); });
+    // The Skylanders Giants Client's files (ap_bridge.h): the slot, the items received and the
+    // pop-ups; a figure stays locked in the portal menu until its item arrives.
+    if (giantsrecomp::ap::Enabled()) {
+      giantsrecomp::ap::InstallBridge(user_data_root(), [this] {
+        app_context().CallInUIThread([] { giantsrecomp::ap::ShowPopups(); });
+      });
+      skylanders::run::SetOutsideLock(
+          [](const skylanders::portal::SkylanderInfo& sky, bool german, std::string* why) {
+            return giantsrecomp::ap::FigureLocked(sky.id, sky.variant, german, why);
+          });
+    }
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
     skylanders::RegisterAchievementsMenu(
         imgui_drawer(), immediate_drawer(), &app_context(), runtime(),
@@ -316,6 +332,8 @@ class GiantsrecompApp : public rex::ReXApp {
 
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
     skylanders::RegisterPortalMenu(drawer, &app_context(), immediate_drawer());
+    // Archipelago's pop-ups (items received and sent), in the game's hint style.
+    giantsrecomp::ap::RegisterPopups(drawer);
     // Giants writes the gold to the toy only at area changes: lifting the Skylander when the portal menu
     // opens and putting it back with B lost the gold collected since (Core of Light #99).
     skylanders::KeepSkylanderOnWhileMenuOpen(true);

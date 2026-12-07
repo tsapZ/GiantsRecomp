@@ -65,6 +65,17 @@ void Install(const std::filesystem::path& user_data_root) {
   }
 }
 
+void UseFolder(const std::filesystem::path& folder) {
+  std::lock_guard lock(g_mutex);
+  const std::filesystem::path file = folder / "checks.txt";
+  if (file == g_file) return;
+  g_file = file;
+  g_checked.clear();
+  g_checked_set.clear();
+  Load();
+  REXLOG_INFO("Archipelago: slot folder {}, {} checks found so far", folder.string(), g_checked.size());
+}
+
 bool Enabled() { return REXCVAR_GET(archipelago); }
 
 const Chapter* ChapterOfLevel(std::string_view level) {

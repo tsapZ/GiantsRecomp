@@ -52,7 +52,9 @@ endif()
 # Sources
 set(GIANTSRECOMP_SOURCES
     src/main.cpp
+    src/archipelago/ap_bridge.cpp
     src/archipelago/ap_collection.cpp
+    src/archipelago/ap_popup.cpp
     src/archipelago/ap_script_trace.cpp
     src/archipelago/ap_state.cpp
     src/game/controller_picture.cpp
