@@ -32,7 +32,7 @@
 #include <rex/logging.h>
 #include <rex/memory/utils.h>
 
-#include "hooks/script_objects.h"
+#include "archipelago/guest_read.h"
 
 #include "dev/where.h"
 
@@ -78,15 +78,17 @@ bool GuestHeap(uint32_t a) { return a >= 0x40000000u && a <= 0xBFFFFF00u; }
 std::string_view NameAt(const uint8_t* base, uint32_t name) {
   name &= ~1u;
   if (!GuestHeap(name)) return {};
-  // Asked of the guest's page table first: a pointer field of an object that isn't what it seems (an
+  // Asked of the guest's page table first (committed, readable): a pointer field of an object that isn't what it seems (an
   // assignment's target without a name) can hold any value in range, and reading an unmapped page
   // crashed the game at its title (2026-12-07, a guest read of 0x480003BE in strnlen).
-  if (!giantsrecomp::script::Readable(const_cast<uint8_t*>(base), name, 1) ||
-      !giantsrecomp::script::Readable(const_cast<uint8_t*>(base), name, 120)) {
-    return {};
-  }
+  if (!GuestReadable(name, 1)) return {};
+  // Up to the end of the committed region at most (a short name may end just before it).
+  rex::memory::HeapAllocationInfo info{};
+  auto* heap = rex::system::kernel_memory()->LookupHeap(name);
+  if (!heap || !heap->QueryRegionInfo(name, &info)) return {};
+  const uint64_t room = uint64_t(info.base_address) + info.region_size - name;
   const auto* text = reinterpret_cast<const char*>(base + name);
-  return std::string_view(text, strnlen(text, 120));
+  return std::string_view(text, strnlen(text, size_t(room < 120 ? room : 120)));
 }
 
 bool Interesting(std::string_view name) {
