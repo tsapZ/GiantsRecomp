@@ -1,0 +1,43 @@
+// The Archipelago side of the game (skylanders-giants-ap): the checks the game's own signals send,
+// kept on disk until a client hands them to the server. Off unless `archipelago` is on.
+//
+// The hooks only call the functions below; they know nothing of the network. The checks found are
+// kept in <user data>\Archipelago\checks.txt (one "id<TAB>name" per line), so a check found while
+// no client is connected is sent once one is: the server takes a location sent twice as one.
+
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "archipelago/ap_ids.h"
+
+namespace giantsrecomp::ap {
+
+// Reads the checks found so far; before the game runs.
+void Install(const std::filesystem::path& user_data_root);
+
+// Whether the game is played for Archipelago (the setting `archipelago`).
+bool Enabled();
+
+// The chapter (story or adventure pack) a level file belongs to, or null.
+const Chapter* ChapterOfLevel(std::string_view level);
+
+// A location's id by its APWorld name, or 0.
+int64_t LocationId(std::string_view name);
+
+// A location was reached: recorded once (any later call is ignored) and logged. Any thread. False
+// when the name isn't an APWorld location (logged as a warning: the two sides disagree).
+bool Check(std::string_view location);
+
+// The game's signals, as the hooks see them; each turns into its check.
+void LevelFinished(std::string_view level);        // "<chapter>: Complete"
+void SoulGemPickedUp(std::string_view level);      // "<chapter>: Soul Gem"
+
+// Every location id checked so far, in the order found. Any thread.
+std::vector<int64_t> CheckedLocations();
+
+}  // namespace giantsrecomp::ap

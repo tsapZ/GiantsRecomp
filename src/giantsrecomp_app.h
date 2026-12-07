@@ -25,6 +25,7 @@
 
 #include "dev/input_script.h"
 #include "dev/write_watch.h"
+#include "archipelago/ap_state.h"
 #include "hooks/ultrawide_hook.h"
 #include "hooks/level_finish_hook.h"
 #include "hooks/where_hook.h"
@@ -213,6 +214,8 @@ class GiantsrecompApp : public rex::ReXApp {
     giantsrecomp::InstallWhere(game_data_root_);
     // The Soul Gem run's story levels (level_finish_hook.cpp tells it when one is finished).
     giantsrecomp::InstallLevelFinish();
+    // Archipelago: the checks found so far (off unless `archipelago` is on).
+    giantsrecomp::ap::Install(user_data_root());
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
     skylanders::RegisterAchievementsMenu(
         imgui_drawer(), immediate_drawer(), &app_context(), runtime(),

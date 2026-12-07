@@ -31,6 +31,7 @@
 
 #include "dev/where.h"
 #include "portal_rex/soul_gems.h"
+#include "archipelago/ap_state.h"
 #include "hooks/script_objects.h"
 
 namespace {
@@ -138,6 +139,8 @@ void MacroUsed(uint8_t* base, uint32_t op) {
   const std::string level = skylanders::dev::CurrentLevel();
   REXLOG_INFO("Soul Gem (script): picked up in {} (Check Soul Gem Achievement)", level);
   skylanders::dev::LogPlace("Soul Gem picked up");
+  // Archipelago: the chapter's Soul Gem location (ap_state.h; nothing with `archipelago` off).
+  giantsrecomp::ap::SoulGemPickedUp(level);
   // The Skylander, for a Soul Gem run (outside a run only the lib's log line and its list).
   if (const char* skylander = GemOfLevel(level)) skylanders::SoulGemFromScript(skylander);
 }

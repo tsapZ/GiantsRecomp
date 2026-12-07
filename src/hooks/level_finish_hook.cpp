@@ -29,6 +29,7 @@
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 
+#include "archipelago/ap_state.h"
 #include "hooks/where_hook.h"
 #include "portal_rex/portal_menu.h"
 #include "portal_rex/run_rules.h"
@@ -98,6 +99,8 @@ void LevelComplete() {
   last_at = now;
   REXLOG_INFO("Level finished (script): {}{}", level.empty() ? "unknown level" : level,
               story ? "" : " (not a story level)");
+  // Archipelago: the chapter's Complete location, the adventure packs' too (ap_state.h).
+  giantsrecomp::ap::LevelFinished(level);
   if (story) skylanders::LevelFinished(level);
 }
 
