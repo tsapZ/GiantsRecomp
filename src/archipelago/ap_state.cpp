@@ -104,6 +104,12 @@ void SoulGemPickedUp(std::string_view level) {
   if (c && c->number > 0) Check(std::string(c->name) + ": Soul Gem");  // the packs have no gem
 }
 
+bool IsChecked(std::string_view location) {
+  const int64_t id = LocationId(location);
+  std::lock_guard lock(g_mutex);
+  return id && g_checked_set.count(id);
+}
+
 std::vector<int64_t> CheckedLocations() {
   std::lock_guard lock(g_mutex);
   return g_checked;

@@ -37,6 +37,9 @@ bool Check(std::string_view location);
 void LevelFinished(std::string_view level);        // "<chapter>: Complete"
 void SoulGemPickedUp(std::string_view level);      // "<chapter>: Soul Gem"
 
+// Whether a location (by name) was checked already. Any thread.
+bool IsChecked(std::string_view location);
+
 // Every location id checked so far, in the order found. Any thread.
 std::vector<int64_t> CheckedLocations();
 
