@@ -24,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -78,6 +79,8 @@ std::string_view NameAt(const uint8_t* base, uint32_t name) {
 }
 
 bool Interesting(std::string_view name) {
+  // A popup's callbacks run every frame while it shows: its Create is enough.
+  if (name.find("Callback") != std::string_view::npos || name.find(" - Update") != std::string_view::npos) return false;
   for (std::string_view p : kPrefixes) {
     if (name.substr(0, p.size()) == p) return true;
   }
@@ -110,24 +113,23 @@ bool InterestingDef(const uint8_t* base, uint32_t def, std::string_view* name_ou
 
 std::mutex g_mutex;
 int g_lines = 0;
-std::string g_last;
-std::chrono::steady_clock::time_point g_last_at;
+std::unordered_map<std::string, std::chrono::steady_clock::time_point> g_seen;
 
-// One line, unless it repeats the last within a second (a menu reads the same bit every frame), and
-// at most 20000 a session.
+// One line, unless the same line was written in the last 2 s (a menu or a portal swap reads every
+// card and hat in one go: a sweep is one line each instead of hundreds), and at most 100000 a session.
 void Line(std::string text) {
   std::lock_guard lock(g_mutex);
   const auto now = std::chrono::steady_clock::now();
-  if (text == g_last && now - g_last_at < std::chrono::seconds(1)) {
-    g_last_at = now;
-    return;
+  auto [it, fresh] = g_seen.try_emplace(text, now);
+  if (!fresh) {
+    const bool recent = now - it->second < std::chrono::seconds(2);
+    it->second = now;
+    if (recent) return;
   }
-  if (++g_lines > 20000) return;
-  g_last = text;
-  g_last_at = now;
+  if (g_seen.size() > 50000) g_seen.clear();
+  if (++g_lines > 100000) return;
   REXLOG_INFO("AP trace: {}", text);
 }
-
 }  // namespace
 
 void TraceMacroUse(uint8_t* base, uint32_t def) {
