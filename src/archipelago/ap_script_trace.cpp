@@ -59,6 +59,12 @@ constexpr std::string_view kPrefixes[] = {
     "Card Game - Unique Reward",
     "Portal - Display Location Piece Unlock",
     "Portal - Set/Clear Heroic Challenge Keep Tag",
+    // The pickup popups (UI_TheatricalReports_*.ai, in every level): Hat, Soul Gem, Story Scroll,
+    // Charm (also the Winged Sapphire's), Reward Card (Skystones), as in Level_201 and Level_213.
+    "UI - Theatrical Report - ",
+    "UI - TR - ",
+    "Card Game - Award Card Data",
+    "Arena - Set XPs for Challenge Arenas",
 };
 
 bool GuestHeap(uint32_t a) { return a >= 0x40000000u && a <= 0xBFFFFF00u; }
