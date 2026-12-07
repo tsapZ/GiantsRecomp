@@ -21,6 +21,8 @@
 
 #include <rex/memory/utils.h>
 
+#include "hooks/script_objects.h"
+
 #include "archipelago/ap_state.h"
 #include "dev/where.h"
 
@@ -34,6 +36,13 @@ bool GuestHeap(uint32_t a) { return a >= 0x40000000u && a <= 0xBFFFFF00u; }
 std::string_view NameAt(const uint8_t* base, uint32_t name) {
   name &= ~1u;
   if (!GuestHeap(name)) return {};
+  // Asked of the guest's page table first: a pointer field of an object that isn't what it seems (an
+  // assignment's target without a name) can hold any value in range, and reading an unmapped page
+  // crashed the game at its title (2026-12-07, a guest read of 0x480003BE in strnlen).
+  if (!giantsrecomp::script::Readable(const_cast<uint8_t*>(base), name, 1) ||
+      !giantsrecomp::script::Readable(const_cast<uint8_t*>(base), name, 120)) {
+    return {};
+  }
   const auto* text = reinterpret_cast<const char*>(base + name);
   return std::string_view(text, strnlen(text, 120));
 }
