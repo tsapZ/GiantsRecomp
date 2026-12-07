@@ -37,6 +37,7 @@
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
 
+#include "archipelago/ap_collection.h"
 #include "archipelago/ap_script_trace.h"
 #include "multiplier_cheats_hook.h"
 #include "script_objects.h"
@@ -169,6 +170,7 @@ void ScriptSetReferenceHook(PPCRegister& r3, PPCRegister& r28, PPCRegister& r31)
 // works at once. The gold and XP multipliers (multiplier_cheats_hook.cpp) look at the same entry.
 void ScriptAssignEntryHook(PPCRegister& r3, PPCRegister& r4) {
   giantsrecomp::ap::TraceAssignment(Base(), r4.u32);  // archipelago_script_trace only
+  giantsrecomp::ap::CollectionAssignment(Base(), r4.u32);  // archipelago only (chests)
   giantsrecomp::multipliers::OnAssign(r3.u32);
   g_skip_expression = 0;
   if (!REXCVAR_GET(cheat_no_health_loss) || !IsPlayerDamageCached(r3.u32)) return;

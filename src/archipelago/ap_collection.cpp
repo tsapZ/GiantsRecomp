@@ -15,7 +15,10 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
 #include <string>
 #include <string_view>
 
@@ -74,22 +77,24 @@ Kind KindOfDefinition(const uint8_t* base, uint32_t def) {
   return kind;
 }
 
+void NextOf(const std::string& chapter, const char* label, int most) {
+  for (int k = 1; k <= most; ++k) {
+    const std::string name = chapter + ": " + label + " " + std::to_string(k);
+    if (!LocationId(name)) return;
+    if (!IsChecked(name)) {
+      Check(name);
+      return;
+    }
+  }
+}
+
 void PickedUp(Kind kind) {
   const std::string level = skylanders::dev::CurrentLevel();
   const Chapter* c = ChapterOfLevel(level);
   if (!c) return;  // the hub or a challenge: no location of this kind there
   const std::string chapter = c->name;
   switch (kind) {
-    case kHat:
-      for (int k = 1; k <= 8; ++k) {
-        const std::string name = chapter + ": Hat " + std::to_string(k);
-        if (!LocationId(name)) break;
-        if (!IsChecked(name)) {
-          Check(name);
-          return;
-        }
-      }
-      return;
+    case kHat: NextOf(chapter, "Hat", 8); return;
     case kStoryScroll: Check(chapter + ": Story Scroll"); return;
     case kWingedSapphire: Check(chapter + ": Winged Sapphire"); return;
     case kLegendaryTreasure: Check(chapter + ": Legendary Treasure"); return;
@@ -97,7 +102,50 @@ void PickedUp(Kind kind) {
   }
 }
 
+// Chests (play test 2026-12-07 15:47, Level_214): opening one sets, in its own script, "Chest Spin
+// Amount", then "Treasure Sequence State" (with a level objective check right before), "Treasure
+// Pitch" and "Treasure Spread"; no collection macro runs. Each chest is an object of its own, so its
+// state variable is too: the first set of one chest's "Treasure Sequence State" after the level has
+// run for 15 s (a level's start may set every chest's state) is that chest opened. The chapter's
+// chests fill Chest 1, 2, ... in the order opened. Not yet confirmed with a second chest.
+std::mutex g_chest_mutex;
+std::string g_chest_level;
+std::chrono::steady_clock::time_point g_chest_level_at;
+std::unordered_set<uint32_t> g_chests_seen;
+
+std::array<std::atomic<uint64_t>, 4096> g_var_keys{};
+std::array<std::atomic<uint8_t>, 4096> g_var_yes{};
+
+bool IsChestState(const uint8_t* base, uint32_t target) {
+  const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + target + 0x1C);
+  const uint64_t key = (uint64_t(target) << 32) | name;
+  const size_t slot = (target >> 2) % g_var_keys.size();
+  if (g_var_keys[slot].load(std::memory_order_relaxed) == key) return g_var_yes[slot].load(std::memory_order_relaxed) == 1;
+  const bool yes = NameAt(base, name) == "Treasure Sequence State";
+  g_var_yes[slot].store(yes ? 1 : 2, std::memory_order_relaxed);
+  g_var_keys[slot].store(key, std::memory_order_relaxed);
+  return yes;
+}
+
 }  // namespace
+
+void CollectionAssignment(uint8_t* base, uint32_t target) {
+  if (!Enabled() || !GuestHeap(target) || !IsChestState(base, target)) return;
+  const std::string level = skylanders::dev::CurrentLevel();
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard lock(g_chest_mutex);
+    if (level != g_chest_level) {
+      g_chest_level = level;
+      g_chest_level_at = now;
+      g_chests_seen.clear();
+    }
+    const bool fresh = g_chests_seen.insert(target).second;
+    if (!fresh || now - g_chest_level_at < std::chrono::seconds(15)) return;
+  }
+  const Chapter* c = ChapterOfLevel(level);
+  if (c) NextOf(c->name, "Chest", 8);
+}
 
 void CollectionParameterValue(uint8_t* base, uint32_t param, uint32_t value) {
   if (!Enabled() || !GuestHeap(param) || !GuestHeap(value)) return;
