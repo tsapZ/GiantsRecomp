@@ -54,6 +54,9 @@ bool RewardsPending();
 int64_t TakeGold();
 int64_t TakeXp();
 
+// Gold and XP Boosts received: each raises all gold and XP the game gives by 1%. Cheap, any thread.
+int Boosts();
+
 // The level cap (slot_data.level_cap with its Level Cap Increase items), 0 when off. Cheap, any thread.
 int LevelCap();
 

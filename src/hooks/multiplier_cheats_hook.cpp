@@ -25,11 +25,14 @@
 // gold pickup gets the gold waiting added to its amount, and the next XP award the XP waiting (the
 // amount is multiplied by the difficulty's XP multiplier, the left side, so it gets the XP divided by
 // that). Before any is picked up after the items came, nothing shows. Last, an XP award is cut to the
-// level cap (ap_level_cap.h), the XP item's included.
+// level cap (ap_level_cap.h), the XP item's included. Gold and XP Boosts (1% each) raise every award
+// before the items' gold or XP is added; the fractions left over are carried to the next award, so a
+// small award isn't rounded back to nothing.
 
 #include "multiplier_cheats_hook.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -131,6 +134,20 @@ void LogOnce(Kind kind, double before, double after) {
               before, after);
 }
 
+// Gold and XP Boosts on the award's right value (ints: the fraction carried to the next award).
+double Boost(Kind kind, double right, bool whole) {
+  const int boosts = giantsrecomp::ap::Boosts();
+  if (boosts <= 0 || !(right > 0.0)) return right;
+  const double boosted = right * (1.0 + 0.01 * boosts);
+  if (!whole) return boosted;
+  static double carry[3] = {};
+  double& c = carry[int(kind)];
+  const double total = boosted + c;
+  const double out = std::floor(total);
+  c = total - out;
+  return out;
+}
+
 // The level cap on the award left * right (XP only): the right value cut to fit.
 double CapRight(Kind kind, double right, double left) {
   if (kind != Kind::kXp || giantsrecomp::ap::LevelCap() <= 0 || !(left > 0.0) || !(right > 0.0)) return right;
@@ -138,6 +155,9 @@ double CapRight(Kind kind, double right, double left) {
 }
 
 void ScaleInt(PPCRegister& value, Kind kind, int k, double left = 1.0) {
+  if (value.s32 > 0 && giantsrecomp::ap::Boosts() > 0) {
+    value.s64 = std::min<int64_t>(int64_t(Boost(kind, double(value.s32), true)), std::numeric_limits<int32_t>::max());
+  }
   const int64_t bonus = int64_t(ApBonus(kind, left) + 0.5);
   if (bonus > 0) value.s64 = std::min<int64_t>(int64_t(value.s32) + bonus, std::numeric_limits<int32_t>::max());
   if (k > 1) {
@@ -153,6 +173,7 @@ void ScaleInt(PPCRegister& value, Kind kind, int k, double left = 1.0) {
 }
 
 void ScaleFloat(PPCRegister& value, Kind kind, int k, double left = 1.0) {
+  value.f64 = double(float(Boost(kind, value.f64, false)));
   const double bonus = ApBonus(kind, left);
   if (bonus > 0.0) value.f64 = double(float(value.f64 + bonus));
   if (k > 1) {
@@ -173,7 +194,7 @@ namespace giantsrecomp::multipliers {
 void OnAssign(uint32_t expression) {
   g_expression = 0;
   if (skylanders::CheatGoldMultiplier() <= 1 && skylanders::CheatXpMultiplier() <= 1 &&
-      !giantsrecomp::ap::RewardsPending() && giantsrecomp::ap::LevelCap() <= 0) {
+      !giantsrecomp::ap::RewardsPending() && giantsrecomp::ap::LevelCap() <= 0 && giantsrecomp::ap::Boosts() <= 0) {
     return;
   }
   uint8_t* base = Base();

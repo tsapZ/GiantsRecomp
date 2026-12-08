@@ -127,6 +127,9 @@ State* g = nullptr;
 // Whether gold or XP is waiting, for the scripts' hooks (read thousands of times a frame, no lock).
 std::atomic<bool> g_rewards_pending{false};
 
+// Gold and XP Boosts received, for the scripts' hooks.
+std::atomic<int> g_boosts{0};
+
 // The level cap (0: none), for the scripts' hooks.
 std::atomic<int> g_level_cap{0};
 
@@ -316,6 +319,8 @@ void PollItems(std::vector<Popup>& popups) {
     g->xp_received = xp;
     UpdatePending();
     UpdateLevelCap();
+    const auto boosts = g->item_counts.find("Gold and XP Boost");
+    g_boosts.store(boosts == g->item_counts.end() ? 0 : boosts->second);
   }
   if (total > g->shown_items || !g->shown_known) {
     g->shown_items = std::max(total, g->shown_items);
@@ -480,6 +485,8 @@ bool ClientConnected() {
 }
 
 bool HasItem(std::string_view name) { return ItemCount(name) > 0; }
+
+int Boosts() { return g ? g_boosts.load(std::memory_order_relaxed) : 0; }
 
 int LevelCap() { return g ? g_level_cap.load(std::memory_order_relaxed) : 0; }
 

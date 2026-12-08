@@ -942,3 +942,4 @@ Built on the PC with `just regen-release`: exit 0, not played yet.
 - The level cap cuts XP awards at the cap's top XP. It counts the figure's XP on the portal plus the awards since the game last wrote it.
 - Codegen confirmed the multiply hooks' operands: the right is r9/f13/f11, the left is r11/f0.
 - Upgrade gating: the logs show no shop scripts. It needs a trace of buying an upgrade.
+- Gold and XP Boosts (APWorld 0.0.7): each received raises gold and XP awards by 1%, fractions carried to the next award.
