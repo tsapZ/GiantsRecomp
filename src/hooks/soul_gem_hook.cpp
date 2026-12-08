@@ -31,6 +31,7 @@
 
 #include "dev/where.h"
 #include "portal_rex/soul_gems.h"
+#include "archipelago/ap_collection.h"
 #include "archipelago/ap_script_trace.h"
 #include "archipelago/ap_state.h"
 #include "hooks/script_objects.h"
@@ -152,6 +153,20 @@ void MacroUsed(uint8_t* base, uint32_t op) {
 extern "C" void __imp__sub_821C4490(PPCContext& __restrict ctx, uint8_t* base);
 
 REX_HOOK_RAW(sub_821C4490) {
-  MacroUsed(base, ctx.r3.u32);
+  const uint32_t op = ctx.r3.u32;
+  MacroUsed(base, op);
+  // Archipelago: a hat's or Soul Gem's save and pop-up left out (ap_collection.h SkipMacro). The way
+  // the execute itself skips a use it can't run (its loc_821C471C): the interpreter's op index at
+  // 0x82671E24 moves past the op (its span, the u16 at +0x1A); nothing is bound, linked or run. The
+  // execute sets no return value, so r3 is left as it is.
+  if (op >= 0x10000 && op <= 0xFFFFFF00u) {
+    const uint32_t def = rex::memory::load_and_swap<uint32_t>(base + op + 0x3C);
+    if (def >= 0x40000000u && def <= 0xBFFFFF00u && giantsrecomp::ap::SkipMacro(base, def)) {
+      const uint16_t span = rex::memory::load_and_swap<uint16_t>(base + op + 0x1A);
+      const uint32_t pc = rex::memory::load_and_swap<uint32_t>(base + 0x82671E24u);
+      rex::memory::store_and_swap<uint32_t>(base + 0x82671E24u, pc + span);
+      return;
+    }
+  }
   __imp__sub_821C4490(ctx, base);
 }

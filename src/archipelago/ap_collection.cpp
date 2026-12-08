@@ -18,10 +18,11 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
-#include <unordered_set>
 #include <string>
 #include <string_view>
 
+#include <rex/cvar.h>
+#include <rex/logging.h>
 #include <rex/memory/utils.h>
 
 #include "archipelago/guest_read.h"
@@ -29,27 +30,21 @@
 #include "archipelago/ap_state.h"
 #include "dev/where.h"
 
+REXCVAR_DEFINE_BOOL(archipelago_keep_local_rewards, false, "Archipelago",
+                    "Testing: hats and Soul Gems picked up are also granted by the game itself, with its own pop-ups "
+                    "(off: they are only checks, and the multiworld gives the items)");
+
 namespace giantsrecomp::ap {
 namespace {
 
-enum Kind : uint8_t { kUnknown = 0, kNone, kHat, kStoryScroll, kWingedSapphire, kLegendaryTreasure };
+enum Kind : uint8_t { kUnknown = 0, kNone, kHat, kStoryScroll, kWingedSapphire, kLegendaryTreasure, kLuckOTron, kSoulGem };
 
 bool GuestHeap(uint32_t a) { return a >= 0x40000000u && a <= 0xBFFFFF00u; }
 
 std::string_view NameAt(const uint8_t* base, uint32_t name) {
   name &= ~1u;
   if (!GuestHeap(name)) return {};
-  // Asked of the guest's page table first (committed, readable): a pointer field of an object that isn't what it seems (an
-  // assignment's target without a name) can hold any value in range, and reading an unmapped page
-  // crashed the game at its title (2026-12-07, a guest read of 0x480003BE in strnlen).
-  if (!GuestReadable(name, 1)) return {};
-  // Up to the end of the committed region at most (a short name may end just before it).
-  rex::memory::HeapAllocationInfo info{};
-  auto* heap = rex::system::kernel_memory()->LookupHeap(name);
-  if (!heap || !heap->QueryRegionInfo(name, &info)) return {};
-  const uint64_t room = uint64_t(info.base_address) + info.region_size - name;
-  const auto* text = reinterpret_cast<const char*>(base + name);
-  return std::string_view(text, strnlen(text, size_t(room < 120 ? room : 120)));
+  return GuestText(base, name);  // guest_read.h: page by page, from readable pages only
 }
 
 Kind KindOfMacro(std::string_view name) {
@@ -60,8 +55,18 @@ Kind KindOfMacro(std::string_view name) {
   if (kind.starts_with("Story Tablet")) return kStoryScroll;
   if (kind.starts_with("Fairy Token")) return kWingedSapphire;
   if (kind.starts_with("Legendary Treasure")) return kLegendaryTreasure;  // its name ends in a space
+  // The Luck-O-Tron wheel (play test 2026-12-07 17:42, Level_213): "collected" 1 when picked up.
+  if (kind.starts_with("UpgradeOTron Widget")) return kLuckOTron;
+  // The Soul Gem's own set (its check comes from soul_gem_hook.cpp); here only to keep it unsaved.
+  if (kind.starts_with("Champion Token")) return kSoulGem;
   return kNone;
 }
+
+// SkipMacro: a hat's or Soul Gem's save, armed by its "collected" 1, for the next 50 ms of this thread.
+thread_local std::chrono::steady_clock::time_point g_hold_save_until{};
+enum Skip : uint8_t { kSkipUnknown = 0, kSkipNever, kSkipSave, kSkipAlways };
+std::array<std::atomic<uint64_t>, 4096> g_skip_keys{};
+std::array<std::atomic<uint8_t>, 4096> g_skip_kind{};
 
 std::array<std::atomic<uint64_t>, 4096> g_keys{};
 std::array<std::atomic<uint8_t>, 4096> g_kinds{};
@@ -98,52 +103,54 @@ void PickedUp(Kind kind) {
     case kStoryScroll: Check(chapter + ": Story Scroll"); return;
     case kWingedSapphire: Check(chapter + ": Winged Sapphire"); return;
     case kLegendaryTreasure: Check(chapter + ": Legendary Treasure"); return;
+    case kLuckOTron: Check(chapter + ": Luck-O-Tron Wheel"); return;
     default: return;
   }
 }
 
-// Chests (play test 2026-12-07 15:47, Level_214): opening one sets, in its own script, "Chest Spin
-// Amount", then "Treasure Sequence State" (with a level objective check right before), "Treasure
-// Pitch" and "Treasure Spread"; no collection macro runs. Each chest is an object of its own, so its
-// state variable is too: the first set of one chest's "Treasure Sequence State" after the level has
-// run for 15 s (a level's start may set every chest's state) is that chest opened. The chapter's
-// chests fill Chest 1, 2, ... in the order opened. Not yet confirmed with a second chest.
-std::mutex g_chest_mutex;
-std::string g_chest_level;
-std::chrono::steady_clock::time_point g_chest_level_at;
-std::unordered_set<uint32_t> g_chests_seen;
+// Chests (play tests 2026-12-07, Level_213 and Level_214): opening one sets, in its own script,
+// "Chest Spin Amount" and right after it (the same millisecond) "Treasure Sequence State", then
+// "Treasure Pitch" and "Treasure Spread"; no collection macro runs. Every chest's state is the same
+// variable (the second and third chest of a level set the address the first did), so a chest is
+// that pair: a state set within 50 ms of a spin set. One per 2 s at most. The chapter's chests fill
+// Chest 1, 2, ... in the order opened.
+enum ChestVar : uint8_t { kOther = 1, kState, kSpin };
 
 std::array<std::atomic<uint64_t>, 4096> g_var_keys{};
-std::array<std::atomic<uint8_t>, 4096> g_var_yes{};
+std::array<std::atomic<uint8_t>, 4096> g_var_kind{};
 
-bool IsChestState(const uint8_t* base, uint32_t target) {
+ChestVar ChestVarOf(const uint8_t* base, uint32_t target) {
   const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + target + 0x1C);
   const uint64_t key = (uint64_t(target) << 32) | name;
   const size_t slot = (target >> 2) % g_var_keys.size();
-  if (g_var_keys[slot].load(std::memory_order_relaxed) == key) return g_var_yes[slot].load(std::memory_order_relaxed) == 1;
-  const bool yes = NameAt(base, name) == "Treasure Sequence State";
-  g_var_yes[slot].store(yes ? 1 : 2, std::memory_order_relaxed);
+  if (g_var_keys[slot].load(std::memory_order_relaxed) == key) return ChestVar(g_var_kind[slot].load(std::memory_order_relaxed));
+  const std::string_view text = NameAt(base, name);
+  const ChestVar kind = text == "Treasure Sequence State" ? kState : text == "Chest Spin Amount" ? kSpin : kOther;
+  g_var_kind[slot].store(kind, std::memory_order_relaxed);
   g_var_keys[slot].store(key, std::memory_order_relaxed);
-  return yes;
+  return kind;
 }
+
+std::mutex g_chest_mutex;
+std::chrono::steady_clock::time_point g_last_spin{}, g_last_chest{};
 
 }  // namespace
 
 void CollectionAssignment(uint8_t* base, uint32_t target) {
-  if (!Enabled() || !GuestHeap(target) || !IsChestState(base, target)) return;
-  const std::string level = skylanders::dev::CurrentLevel();
+  if (!Enabled() || !GuestHeap(target)) return;
+  const ChestVar kind = ChestVarOf(base, target);
+  if (kind == kOther) return;
   const auto now = std::chrono::steady_clock::now();
   {
     std::lock_guard lock(g_chest_mutex);
-    if (level != g_chest_level) {
-      g_chest_level = level;
-      g_chest_level_at = now;
-      g_chests_seen.clear();
+    if (kind == kSpin) {
+      g_last_spin = now;
+      return;
     }
-    const bool fresh = g_chests_seen.insert(target).second;
-    if (!fresh || now - g_chest_level_at < std::chrono::seconds(15)) return;
+    if (now - g_last_spin > std::chrono::milliseconds(50) || now - g_last_chest < std::chrono::seconds(2)) return;
+    g_last_chest = now;
   }
-  const Chapter* c = ChapterOfLevel(level);
+  const Chapter* c = ChapterOfLevel(skylanders::dev::CurrentLevel());
   if (c) NextOf(c->name, "Chest", 8);
 }
 
@@ -163,7 +170,36 @@ void CollectionParameterValue(uint8_t* base, uint32_t param, uint32_t value) {
   const uint32_t stack = rex::memory::load_and_swap<uint32_t>(base + value + 8);
   if (!GuestHeap(stack) || rex::memory::load_and_swap<uint32_t>(base + stack + 8) != 0) return;
   const int32_t literal = int32_t(rex::memory::load_and_swap<uint32_t>(base + stack + 0x20));
-  if (literal >= 1) PickedUp(kind);
+  if (literal < 1) return;
+  if (kind == kHat || kind == kSoulGem) g_hold_save_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  if (kind != kSoulGem) PickedUp(kind);
+}
+
+bool SkipMacro(uint8_t* base, uint32_t def) {
+  if (!Enabled() || REXCVAR_GET(archipelago_keep_local_rewards) || !GuestHeap(def)) return false;
+  const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + def + 8);
+  const uint64_t key = (uint64_t(def) << 32) | name;
+  const size_t slot = (def >> 2) % g_skip_keys.size();
+  Skip skip;
+  if (g_skip_keys[slot].load(std::memory_order_relaxed) == key) {
+    skip = Skip(g_skip_kind[slot].load(std::memory_order_relaxed));
+  } else {
+    const std::string_view text = NameAt(base, name);
+    skip = text == "Save - Collection Get/Set Internal"            ? kSkipSave
+           : text == "UI - Theatrical Report - Hat - Create"      ? kSkipAlways
+           : text == "UI - Theatrical Report - Soul Gem - Create" ? kSkipAlways
+                                                                   : kSkipNever;
+    g_skip_kind[slot].store(skip, std::memory_order_relaxed);
+    g_skip_keys[slot].store(key, std::memory_order_relaxed);
+  }
+  if (skip == kSkipNever) return false;
+  if (skip == kSkipSave) {
+    // Only the save right after a hat's or Soul Gem's "collected" 1, on this script thread.
+    if (std::chrono::steady_clock::now() > g_hold_save_until) return false;
+    g_hold_save_until = {};
+  }
+  REXLOG_INFO("Archipelago: left out \"{}\" (the multiworld gives this pickup)", NameAt(base, name));
+  return true;
 }
 
 }  // namespace giantsrecomp::ap
