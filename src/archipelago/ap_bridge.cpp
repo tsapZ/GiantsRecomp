@@ -316,13 +316,43 @@ void PollScouts() {
   g->scouts = std::move(scouts);
 }
 
+// game.txt beside session.txt: the game's heartbeat for the client ("running" 1 and the time in
+// Unix milliseconds, once a second; "running" 0 when the game closes), so the client can say whether
+// the game is there.
+void WriteHeartbeat(bool running) {
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch()).count();
+  std::string folder;
+  {
+    std::lock_guard lock(g->mutex);
+    folder = g->folder.empty() ? std::string() : g->folder.filename().string();
+  }
+  std::error_code ec;
+  fs::create_directories(g->base, ec);
+  const fs::path temp = g->base / "game.txt.tmp";
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << "running\t" << (running ? 1 : 0) << "\nheartbeat\t" << now_ms << "\nfolder\t" << folder << "\n";
+    if (!out) return;
+  }
+  fs::rename(temp, g->base / "game.txt", ec);
+}
+
 void Run() {
+  auto last_beat = std::chrono::steady_clock::time_point{};
   while (true) {
     {
       std::unique_lock lock(g->stop_mutex);
-      if (g->stop_cv.wait_for(lock, std::chrono::milliseconds(500), [] { return g->stop; })) return;
+      if (g->stop_cv.wait_for(lock, std::chrono::milliseconds(500), [] { return g->stop; })) {
+        WriteHeartbeat(false);
+        return;
+      }
     }
     PollSession();
+    if (std::chrono::steady_clock::now() - last_beat >= std::chrono::seconds(1)) {
+      last_beat = std::chrono::steady_clock::now();
+      WriteHeartbeat(true);
+    }
     if (g->folder.empty()) continue;  // only this thread changes it
     std::vector<Popup> popups;
     PollItems(popups);

@@ -7,6 +7,8 @@
 //   <folder>\items.txt   the client: every item received, "index, item id, name, sender, location, flags".
 //   <folder>\scouts.txt  the client: what each of this slot's locations holds, "location, item, player, flags".
 //   <folder>\messages.txt the client: "sent<TAB>item<TAB>player<TAB>flags" when a check here sent an item away.
+//   game.txt            the game: "running" 1/0, "heartbeat" (Unix ms, once a second), "folder", so the
+//                       client can say whether the game is there.
 //   <folder>\shown.txt   the game: how many items and message bytes were shown already, so a restart
 //                        doesn't show them again.
 //
