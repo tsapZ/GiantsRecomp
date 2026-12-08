@@ -139,6 +139,17 @@ address = 0x821E42D8
 name = "ScriptAssignEntryHook"
 registers = ["r3", "r4"]
 
+# 0x821E4328 in sub_821E42D8, after the expression was evaluated and before sub_821DFEC0 stores it:
+# [r1+80] holds the value's 4 raw bytes (an s32 or f32, big-endian), r31 the result's type descriptor
+# (ints *(0x826721D8), floats *(0x82671D20); 0 = failed, never reached here), r29 the target, r28 the
+# target's type (a macro parameter's own value slot is both, from sub_821C8930). Found 2026-12-08 in
+# the generated code. src/archipelago/ap_collection.cpp reads a hat's id there and, for a pickup whose
+# Archipelago check was sent, turns the "collected" -1 (asking) into 1 (archipelago only).
+[[midasm_hook]]
+address = 0x821E4328
+name = "ScriptStoreValueHook"
+registers = ["r1", "r28", "r29", "r31"]
+
 # 0x821E2490 is cmpwi cr6,r3,1 in sub_821E2438, the check value op's execute (vtable 820E1448 slot
 # 27), right after its compare (bl 0x821E4410): r3 is the result (below 1 skips the op's next +0x1A
 # ops), r31 the op. Found 2026-11-06 from "Combat - Hurt Creature"'s crit and elemental zone checks

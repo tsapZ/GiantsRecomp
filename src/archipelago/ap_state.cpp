@@ -23,6 +23,21 @@ std::mutex g_mutex;
 std::filesystem::path g_file;
 std::vector<int64_t> g_checked;
 std::unordered_set<int64_t> g_checked_set;
+std::unordered_map<std::string, std::string> g_pickups;  // "level<TAB>id" -> location
+
+std::string PickupKey(std::string_view level, int32_t id) { return std::string(level) + '\t' + std::to_string(id); }
+
+void LoadPickups() {
+  g_pickups.clear();
+  std::ifstream in(g_file.parent_path() / "pickups.txt", std::ios::binary);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t a = line.find('\t'), b = a == std::string::npos ? a : line.find('\t', a + 1);
+    if (b == std::string::npos) continue;
+    g_pickups[line.substr(0, b)] = line.substr(b + 1);
+  }
+}
 
 const std::unordered_map<std::string_view, int64_t>& LocationTable() {
   static const auto* table = [] {
@@ -59,6 +74,7 @@ void Install(const std::filesystem::path& user_data_root) {
   std::lock_guard lock(g_mutex);
   g_file = user_data_root / "Archipelago" / "checks.txt";
   Load();
+  LoadPickups();
   if (REXCVAR_GET(archipelago)) {
     REXLOG_INFO("Archipelago: on (APWorld {}), {} checks found so far, kept in {}", kWorldVersion, g_checked.size(),
                 g_file.string());
@@ -73,6 +89,7 @@ void UseFolder(const std::filesystem::path& folder) {
   g_checked.clear();
   g_checked_set.clear();
   Load();
+  LoadPickups();
   REXLOG_INFO("Archipelago: slot folder {}, {} checks found so far", folder.string(), g_checked.size());
 }
 
@@ -128,6 +145,22 @@ void AchievementUnlocked(uint32_t id) {
       return;
     }
   }
+}
+
+void RememberPickup(std::string_view level, int32_t id, std::string_view location) {
+  std::lock_guard lock(g_mutex);
+  const std::string key = PickupKey(level, id);
+  if (g_pickups.count(key) || g_file.empty()) return;
+  g_pickups[key] = std::string(location);
+  std::ofstream out(g_file.parent_path() / "pickups.txt", std::ios::binary | std::ios::app);
+  out << key << '\t' << location << '\n';
+  REXLOG_INFO("Archipelago: {} id {} is \"{}\"", level, id, location);
+}
+
+std::string PickupLocation(std::string_view level, int32_t id) {
+  std::lock_guard lock(g_mutex);
+  const auto it = g_pickups.find(PickupKey(level, id));
+  return it == g_pickups.end() ? std::string() : it->second;
 }
 
 std::vector<int64_t> CheckedLocations() {

@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -82,16 +83,31 @@ Kind KindOfDefinition(const uint8_t* base, uint32_t def) {
   return kind;
 }
 
-void NextOf(const std::string& chapter, const char* label, int most) {
+std::string NextOf(const std::string& chapter, const char* label, int most) {
   for (int k = 1; k <= most; ++k) {
     const std::string name = chapter + ": " + label + " " + std::to_string(k);
-    if (!LocationId(name)) return;
+    if (!LocationId(name)) return {};
     if (!IsChecked(name)) {
       Check(name);
-      return;
+      return name;
     }
   }
+  return {};
 }
+
+// The id bound to a hat's "hat id" just before its "collected" (the macro's parameters go in that
+// order), from the value store hook; this script thread's.
+thread_local int32_t g_hat_id = 0;
+thread_local bool g_hat_id_known = false;
+
+// A parameter of a collection macro being bound on this thread, for the value store hook
+// (CollectionValueStored), which sees its evaluated value right after.
+enum Role : uint8_t { kNoRole = 0, kRoleId, kRoleCollected };
+struct Pending {
+  Kind kind = kUnknown;
+  Role role = kNoRole;
+};
+thread_local Pending g_pending;
 
 void PickedUp(Kind kind) {
   const std::string level = skylanders::dev::CurrentLevel();
@@ -99,7 +115,11 @@ void PickedUp(Kind kind) {
   if (!c) return;  // the hub or a challenge: no location of this kind there
   const std::string chapter = c->name;
   switch (kind) {
-    case kHat: NextOf(chapter, "Hat", 8); return;
+    case kHat: {
+      const std::string location = NextOf(chapter, "Hat", 8);
+      if (!location.empty() && g_hat_id_known) RememberPickup(level, g_hat_id, location);
+      return;
+    }
     case kStoryScroll: Check(chapter + ": Story Scroll"); return;
     case kWingedSapphire: Check(chapter + ": Winged Sapphire"); return;
     case kLegendaryTreasure: Check(chapter + ": Legendary Treasure"); return;
@@ -151,28 +171,94 @@ void CollectionAssignment(uint8_t* base, uint32_t target) {
     g_last_chest = now;
   }
   const Chapter* c = ChapterOfLevel(skylanders::dev::CurrentLevel());
-  if (c) NextOf(c->name, "Chest", 8);
+  if (c) (void)NextOf(c->name, "Chest", 8);
 }
 
 void CollectionParameterValue(uint8_t* base, uint32_t param, uint32_t value) {
+  g_pending = {};
   if (!Enabled() || !GuestHeap(param) || !GuestHeap(value)) return;
   static constexpr char kCollected[] = "collected";
+  static constexpr char kHatId[] = "hat id";
   const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + param + 0x1C) & ~1u;
-  if (!GuestHeap(name) || base[name] != 'c' ||
-      std::memcmp(base + name, kCollected, sizeof(kCollected)) != 0) {
-    return;
-  }
+  if (!GuestHeap(name)) return;
+  Role role = kNoRole;
+  if (base[name] == 'c' && std::memcmp(base + name, kCollected, sizeof(kCollected)) == 0) role = kRoleCollected;
+  if (base[name] == 'h' && std::memcmp(base + name, kHatId, sizeof(kHatId)) == 0) role = kRoleId;
+  if (role == kNoRole) return;
   const uint32_t macro = rex::memory::load_and_swap<uint32_t>(base + param + 0x38);
   if (!GuestHeap(macro)) return;
   const Kind kind = KindOfDefinition(base, macro);
   if (kind == kNone || kind == kUnknown) return;
+  if (role == kRoleId) {
+    if (kind != kHat) return;
+    g_hat_id_known = false;
+    g_pending = {kind, role};
+    return;
+  }
+  g_pending = {kind, role};
   // The value: a literal (a ValueRHSVariant's stack with no items, its literal at +0x20).
   const uint32_t stack = rex::memory::load_and_swap<uint32_t>(base + value + 8);
   if (!GuestHeap(stack) || rex::memory::load_and_swap<uint32_t>(base + stack + 8) != 0) return;
   const int32_t literal = int32_t(rex::memory::load_and_swap<uint32_t>(base + stack + 0x20));
   if (literal < 1) return;
+  g_pending = {};  // a pickup: nothing to answer
   if (kind == kHat || kind == kSoulGem) g_hold_save_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
   if (kind != kSoulGem) PickedUp(kind);
+}
+
+namespace {
+
+// Whether this level's pickup of `kind` (a hat: the one with the id just bound) was checked already.
+bool AlreadyChecked(Kind kind, std::string& location) {
+  const std::string level = skylanders::dev::CurrentLevel();
+  const Chapter* c = ChapterOfLevel(level);
+  if (!c) return false;  // the hub (its hat list, the shop) asks too: left to the game
+  const std::string chapter = c->name;
+  switch (kind) {
+    case kHat:
+      if (!g_hat_id_known) return false;
+      location = PickupLocation(level, g_hat_id);
+      break;
+    case kStoryScroll: location = chapter + ": Story Scroll"; break;
+    case kWingedSapphire: location = chapter + ": Winged Sapphire"; break;
+    case kLegendaryTreasure: location = chapter + ": Legendary Treasure"; break;
+    case kLuckOTron: location = chapter + ": Luck-O-Tron Wheel"; break;
+    case kSoulGem: location = chapter + ": Soul Gem"; break;
+    default: return false;
+  }
+  return !location.empty() && IsChecked(location);
+}
+
+}  // namespace
+
+void CollectionValueStored(uint8_t* base, uint32_t cell, uint32_t type, uint32_t target, uint32_t target_type) {
+  if (g_pending.role == kNoRole) return;  // every other store: one thread-local read
+  const Pending pending = g_pending;
+  g_pending = {};
+  // A parameter's own value slot is its own type (sub_821C8930 passes it as both).
+  if (target != target_type || !type) return;
+  const uint32_t int_type = rex::memory::load_and_swap<uint32_t>(base + 0x826721D8u);
+  if (type != int_type) return;
+  const int32_t value = int32_t(rex::memory::load_and_swap<uint32_t>(base + cell));
+  if (pending.role == kRoleId) {
+    g_hat_id = value;
+    g_hat_id_known = true;
+    return;
+  }
+  // "collected" -1 asks whether the pickup is collected (whether to show it). A checked one says yes:
+  // the value becomes 1, so the macro takes its set path, whose save is left out (SkipMacro), and the
+  // script sees "collected".
+  if (value != -1 || REXCVAR_GET(archipelago_keep_local_rewards)) return;
+  std::string location;
+  if (!AlreadyChecked(pending.kind, location)) return;
+  rex::memory::store_and_swap<uint32_t>(base + cell, 1u);
+  g_hold_save_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+  static std::mutex told_mutex;
+  static std::unordered_set<std::string> told;
+  std::lock_guard lock(told_mutex);
+  if (told.insert(location).second) {
+    REXLOG_INFO("Archipelago: \"{}\" is checked: the game is told it was collected (no new pickup)", location);
+  }
 }
 
 bool SkipMacro(uint8_t* base, uint32_t def) {

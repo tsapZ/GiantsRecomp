@@ -177,6 +177,11 @@ void ScriptAssignEntryHook(PPCRegister& r3, PPCRegister& r4) {
   if (IsPlayerHp(r4.u32)) g_skip_expression = r3.u32;
 }
 
+// A value evaluated and about to be stored (config/default.toml): archipelago only.
+void ScriptStoreValueHook(PPCRegister& r1, PPCRegister& r28, PPCRegister& r29, PPCRegister& r31) {
+  giantsrecomp::ap::CollectionValueStored(Base(), r1.u32 + 80, r31.u32, r29.u32, r28.u32);
+}
+
 // subf r8,r9,r11: two ints, r11 - r9.
 void ScriptSubtractIntsHook(PPCRegister& r30, PPCRegister& r9) {
   if (SkipSubtraction(r30, "ints")) r9.u64 = 0;

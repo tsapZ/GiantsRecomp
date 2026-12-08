@@ -47,6 +47,12 @@ void AchievementUnlocked(uint32_t id);              // "Achievement: <name>" (Ac
 // Whether a location (by name) was checked already. Any thread.
 bool IsChecked(std::string_view location);
 
+// Which location a pickup with an id of its own (a hat: its hat id) filled in a level, kept in the slot's
+// pickups.txt ("level<TAB>id<TAB>location"), so the same pickup is known as checked when the level asks
+// again whether it was collected. Any thread.
+void RememberPickup(std::string_view level, int32_t id, std::string_view location);
+std::string PickupLocation(std::string_view level, int32_t id);
+
 // Every location id checked so far, in the order found. Any thread.
 std::vector<int64_t> CheckedLocations();
 
