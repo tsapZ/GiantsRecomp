@@ -933,3 +933,12 @@ above and docs/roadmap.md.
   Treasure in Chapters 1 and 2, and the achievement Chain Champ (the unlock callback).
 - **Built, not confirmed:** chests (46797c0), hats, Story Scrolls, Winged Sapphires.
 - The locks only hold in the portal menu; a real USB portal's figures aren't checked.
+
+### 2026-12-08: Archipelago, build ap12 (d6a7f4e, skylanders-portal b39d24a)
+
+Built on the PC with `just regen-release`: exit 0, not played yet.
+- Real USB toys go through the Archipelago figure lock: the hybrid portal leaves a locked toy out, with a message, until it is put on again. A `usb` portal_mode runs as hybrid while the lock is set. The bridge unit test passes (Linux).
+- Gold and XP items are added to the next gold pickup or XP award. Amounts already paid are kept in shown.txt.
+- The level cap cuts XP awards at the cap's top XP. It counts the figure's XP on the portal plus the awards since the game last wrote it.
+- Codegen confirmed the multiply hooks' operands: the right is r9/f13/f11, the left is r11/f0.
+- Upgrade gating: the logs show no shop scripts. It needs a trace of buying an upgrade.
