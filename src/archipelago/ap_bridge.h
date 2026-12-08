@@ -62,9 +62,8 @@ struct Scout {
 std::optional<Scout> Scouted(int64_t location);
 
 // The figure lock (portal_rex/run_rules.h SetOutsideLock): a figure Archipelago knows is locked until
-// its item arrives (a paint-only variant with its base figure). Figures the APWorld doesn't list
-// (traps, vehicles, later games' toys Giants can't read) stay free, and nothing is locked before the
-// client first connected a slot.
+// its item arrives (a paint-only variant with its base figure). A figure the APWorld doesn't list
+// (by its toy id at all) is always locked; nothing is locked before the client first connected a slot.
 bool FigureLocked(uint16_t toy, uint16_t variant, bool german, std::string* why);
 
 }  // namespace giantsrecomp::ap

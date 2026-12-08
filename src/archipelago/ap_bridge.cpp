@@ -454,13 +454,21 @@ bool FigureLocked(uint16_t toy, uint16_t variant, bool german, std::string* why)
   } else if (auto base = table.base.find(toy); base != table.base.end()) {
     figure = base->second;  // a variant the APWorld doesn't list counts as its plain release
   }
-  if (!figure) return false;
   bool in_pool = true;
   {
     std::lock_guard lock(g->mutex);
     if (g->folder.empty()) return false;
-    if (g->item_counts.count(figure->item)) return false;
-    in_pool = g->pool.empty() || g->pool.count(figure->item);
+    // A figure the APWorld doesn't list at all (another version of a sidekick, a later game's toy):
+    // no item frees it, so it stays locked (playtest 2026-12-08: Mini Jini's second version was free).
+    if (figure && g->item_counts.count(figure->item)) return false;
+    in_pool = figure && (g->pool.empty() || g->pool.count(figure->item));
+  }
+  if (!figure) {
+    if (why) {
+      *why = german ? std::string("Diese Figur ist in Archipelago nicht dabei.")
+                    : std::string("This figure isn't part of Archipelago.");
+    }
+    return true;
   }
   if (why) {
     if (!in_pool) {
