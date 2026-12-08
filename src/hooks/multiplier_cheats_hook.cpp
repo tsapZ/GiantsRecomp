@@ -20,6 +20,12 @@
 // amount would be money spent). The game's own cap of 65000 gold stays. Nothing is written to the
 // game's memory; the gold and the levels a Skylander gets are saved to its figure by the game as
 // usual.
+//
+// Archipelago's gold and XP items (ap_bridge.h TakeGold/TakeXp) ride on the same awards: the next
+// gold pickup gets the gold waiting added to its amount, and the next XP award the XP waiting (the
+// amount is multiplied by the difficulty's XP multiplier, the left side, so it gets the XP divided by
+// that). Before any is picked up after the items came, nothing shows. Last, an XP award is cut to the
+// level cap (ap_level_cap.h), the XP item's included.
 
 #include "multiplier_cheats_hook.h"
 
@@ -34,6 +40,8 @@
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
 
+#include "archipelago/ap_bridge.h"
+#include "archipelago/ap_level_cap.h"
 #include "portal_rex/achievements_ui.h"
 #include "script_objects.h"
 
@@ -97,12 +105,21 @@ int Factor(Kind kind) {
                              : kind == Kind::kXp ? skylanders::CheatXpMultiplier() : 1;
 }
 
-// The multiplier for this arithmetic op's right value, or 0 when it isn't the remembered award.
-int Take(const PPCRegister& r30, Kind want) {
-  if (!g_expression || r30.u32 != g_expression || g_kind != want) return 0;
+// Whether this arithmetic op is the remembered award; `k` its multiplier (1 without the cheat).
+bool Take(const PPCRegister& r30, Kind want, int& k) {
+  if (!g_expression || r30.u32 != g_expression || g_kind != want) return false;
   g_expression = 0;
-  const int k = Factor(want);
-  return k > 1 ? k : 0;
+  k = std::max(1, Factor(want));
+  return true;
+}
+
+// Archipelago's waiting gold (added to the pickup) or XP (to the award before the difficulty's
+// multiplier `left`): the right value's share. 0 when none, or the multiplier can't take it.
+double ApBonus(Kind kind, double left) {
+  if (!giantsrecomp::ap::RewardsPending()) return 0.0;
+  if (kind == Kind::kGold) return double(giantsrecomp::ap::TakeGold());
+  if (!(left > 0.0)) return 0.0;
+  return double(giantsrecomp::ap::TakeXp()) / left;
 }
 
 void LogOnce(Kind kind, double before, double after) {
@@ -114,19 +131,39 @@ void LogOnce(Kind kind, double before, double after) {
               before, after);
 }
 
-void ScaleInt(PPCRegister& value, Kind kind, int k) {
-  const int64_t before = value.s32;
-  if (before <= 0) return;
-  const int64_t after = std::min<int64_t>(before * k, std::numeric_limits<int32_t>::max());
-  value.s64 = after;
-  LogOnce(kind, double(before), double(after));
+// The level cap on the award left * right (XP only): the right value cut to fit.
+double CapRight(Kind kind, double right, double left) {
+  if (kind != Kind::kXp || giantsrecomp::ap::LevelCap() <= 0 || !(left > 0.0) || !(right > 0.0)) return right;
+  return giantsrecomp::ap::CapXpAward(right * left) / left;
 }
 
-void ScaleFloat(PPCRegister& value, Kind kind, int k) {
-  const double before = value.f64;
-  if (!(before > 0.0)) return;
-  value.f64 = double(float(before * k));
-  LogOnce(kind, before, value.f64);
+void ScaleInt(PPCRegister& value, Kind kind, int k, double left = 1.0) {
+  const int64_t bonus = int64_t(ApBonus(kind, left) + 0.5);
+  if (bonus > 0) value.s64 = std::min<int64_t>(int64_t(value.s32) + bonus, std::numeric_limits<int32_t>::max());
+  if (k > 1) {
+    const int64_t before = value.s32;
+    if (before > 0) {
+      const int64_t after = std::min<int64_t>(before * k, std::numeric_limits<int32_t>::max());
+      value.s64 = after;
+      LogOnce(kind, double(before), double(after));
+    }
+  }
+  const double capped = CapRight(kind, double(value.s32), left);
+  if (capped < double(value.s32)) value.s64 = int64_t(capped);
+}
+
+void ScaleFloat(PPCRegister& value, Kind kind, int k, double left = 1.0) {
+  const double bonus = ApBonus(kind, left);
+  if (bonus > 0.0) value.f64 = double(float(value.f64 + bonus));
+  if (k > 1) {
+    const double before = value.f64;
+    if (before > 0.0) {
+      value.f64 = double(float(before * k));
+      LogOnce(kind, before, value.f64);
+    }
+  }
+  const double capped = CapRight(kind, value.f64, left);
+  if (capped < value.f64) value.f64 = double(float(capped));
 }
 
 }  // namespace
@@ -135,7 +172,10 @@ namespace giantsrecomp::multipliers {
 
 void OnAssign(uint32_t expression) {
   g_expression = 0;
-  if (skylanders::CheatGoldMultiplier() <= 1 && skylanders::CheatXpMultiplier() <= 1) return;
+  if (skylanders::CheatGoldMultiplier() <= 1 && skylanders::CheatXpMultiplier() <= 1 &&
+      !giantsrecomp::ap::RewardsPending() && giantsrecomp::ap::LevelCap() <= 0) {
+    return;
+  }
   uint8_t* base = Base();
   // The expression the game is about to evaluate: read directly. Only '+' and '*' go on, and their
   // answers are kept per expression, with both sides' pointers to tell another level's expression at
@@ -169,30 +209,30 @@ void OnAssign(uint32_t expression) {
 
 // '+' (sub_821E4908): add r8,r10,r11, two ints, r11 the right.
 void ScriptAddIntsHook(PPCRegister& r30, PPCRegister& r11) {
-  if (const int k = Take(r30, Kind::kGold)) ScaleInt(r11, Kind::kGold, k);
+  if (int k; Take(r30, Kind::kGold, k)) ScaleInt(r11, Kind::kGold, k);
 }
 
 // fadds f12,f0,f13: the right a float in f13.
 void ScriptAddFloatHook(PPCRegister& r30, PPCRegister& f13) {
-  if (const int k = Take(r30, Kind::kGold)) ScaleFloat(f13, Kind::kGold, k);
+  if (int k; Take(r30, Kind::kGold, k)) ScaleFloat(f13, Kind::kGold, k);
 }
 
 // fadds f10,f11,f0: a float plus an int, the int already made a float in f11.
 void ScriptAddIntRightHook(PPCRegister& r30, PPCRegister& f11) {
-  if (const int k = Take(r30, Kind::kGold)) ScaleFloat(f11, Kind::kGold, k);
+  if (int k; Take(r30, Kind::kGold, k)) ScaleFloat(f11, Kind::kGold, k);
 }
 
-// '*' (sub_821E4F20): mullw r8,r11,r9, two ints, r9 the right.
-void ScriptMultiplyIntsHook(PPCRegister& r30, PPCRegister& r9) {
-  if (const int k = Take(r30, Kind::kXp)) ScaleInt(r9, Kind::kXp, k);
+// '*' (sub_821E4F20): mullw r8,r11,r9, two ints, r9 the right, r11 the left.
+void ScriptMultiplyIntsHook(PPCRegister& r30, PPCRegister& r9, PPCRegister& r11) {
+  if (int k; Take(r30, Kind::kXp, k)) ScaleInt(r9, Kind::kXp, k, double(r11.s32));
 }
 
-// fmuls f12,f0,f13: the right a float in f13.
-void ScriptMultiplyFloatHook(PPCRegister& r30, PPCRegister& f13) {
-  if (const int k = Take(r30, Kind::kXp)) ScaleFloat(f13, Kind::kXp, k);
+// fmuls f12,f0,f13: the right a float in f13, the left in f0.
+void ScriptMultiplyFloatHook(PPCRegister& r30, PPCRegister& f13, PPCRegister& f0) {
+  if (int k; Take(r30, Kind::kXp, k)) ScaleFloat(f13, Kind::kXp, k, f0.f64);
 }
 
-// fmuls f10,f11,f0: a float times an int, the int already made a float in f11.
-void ScriptMultiplyIntRightHook(PPCRegister& r30, PPCRegister& f11) {
-  if (const int k = Take(r30, Kind::kXp)) ScaleFloat(f11, Kind::kXp, k);
+// fmuls f10,f11,f0: a float times an int, the int already made a float in f11, the left in f0.
+void ScriptMultiplyIntRightHook(PPCRegister& r30, PPCRegister& f11, PPCRegister& f0) {
+  if (int k; Take(r30, Kind::kXp, k)) ScaleFloat(f11, Kind::kXp, k, f0.f64);
 }

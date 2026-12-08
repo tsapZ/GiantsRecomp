@@ -47,6 +47,16 @@ bool ClientConnected();
 bool HasItem(std::string_view name);
 int ItemCount(std::string_view name);
 
+// Gold and XP items ("Gold (250)", "XP (500)"): paid out with the game's next gold pickup or XP award
+// (multiplier_cheats_hook.cpp), so the game adds and saves them to the Skylander as its own. Whether any
+// is waiting (cheap, any thread), and taking all of it (marked paid, kept in shown.txt).
+bool RewardsPending();
+int64_t TakeGold();
+int64_t TakeXp();
+
+// The level cap (slot_data.level_cap with its Level Cap Increase items), 0 when off. Cheap, any thread.
+int LevelCap();
+
 // A slot_data value from session.txt ("" when there is none).
 std::string SlotData(std::string_view key);
 

@@ -3,6 +3,7 @@
 #include "archipelago/ap_bridge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -105,6 +106,11 @@ struct State {
   std::unordered_set<std::string> pool;  // slot_data.pool_figures
   std::unordered_map<int64_t, Scout> scouts;
   std::deque<Popup> popups;
+  // Gold and XP items: how much arrived, and how much the game paid out already (shown.txt), so a
+  // restart doesn't pay them again. `rewards_dirty`: shown.txt to be written on the next poll.
+  int64_t gold_received = 0, xp_received = 0;
+  int64_t gold_given = 0, xp_given = 0;
+  bool rewards_dirty = false;
 
   // The reading thread's own (no lock needed).
   Stamp session_stamp, items_stamp, scouts_stamp;
@@ -118,28 +124,73 @@ struct State {
   bool stop = false;
 };
 State* g = nullptr;
+// Whether gold or XP is waiting, for the scripts' hooks (read thousands of times a frame, no lock).
+std::atomic<bool> g_rewards_pending{false};
+
+// The level cap (0: none), for the scripts' hooks.
+std::atomic<int> g_level_cap{0};
+
+// Under g->mutex: slot_data.level_cap on, the cap from 5 up by 2 for each Level Cap Increase, at most 15
+// (skylanders-giants-ap items.py LEVEL_CAP_START, LEVEL_CAP_STEP, LEVEL_CAP_MAX).
+void UpdateLevelCap() {
+  const auto it = g->session.find("slot_data.level_cap");
+  const bool on = it != g->session.end() && !it->second.empty() && it->second != "0";
+  int cap = 0;
+  if (on) {
+    const auto count = g->item_counts.find("Level Cap Increase");
+    cap = std::min(15, 5 + 2 * (count == g->item_counts.end() ? 0 : count->second));
+  }
+  if (g_level_cap.exchange(cap) != cap) REXLOG_INFO("Archipelago: level cap {}", cap ? std::to_string(cap) : "off");
+}
+
+// Under g->mutex.
+void UpdatePending() {
+  g_rewards_pending.store(g->gold_received > g->gold_given || g->xp_received > g->xp_given);
+}
+
+// The gold or XP a filler item is worth ("Gold (250)" 250 gold, "XP (500)" 500 XP).
+int64_t AmountIn(std::string_view name, std::string_view prefix) {
+  if (name.size() < prefix.size() + 2 || name.substr(0, prefix.size()) != prefix || name.back() != ')') return 0;
+  return std::max<int64_t>(0, ToInt(name.substr(prefix.size(), name.size() - prefix.size() - 1)));
+}
 
 void ReadShown() {
   g->shown_items = 0;
   g->shown_bytes = 0;
   g->shown_known = false;
-  const auto text = ReadAll(g->folder / "shown.txt");
-  if (!text) return;
-  g->shown_known = true;
-  for (std::string_view line : Lines(*text)) {
-    const auto f = Split(line, '\t');
-    if (f.size() < 2) continue;
-    if (f[0] == "items") g->shown_items = size_t(std::max<int64_t>(0, ToInt(f[1])));
-    if (f[0] == "messages") g->shown_bytes = uintmax_t(std::max<int64_t>(0, ToInt(f[1])));
+  int64_t gold = 0, xp = 0;
+  if (const auto text = ReadAll(g->folder / "shown.txt")) {
+    g->shown_known = true;
+    for (std::string_view line : Lines(*text)) {
+      const auto f = Split(line, '\t');
+      if (f.size() < 2) continue;
+      if (f[0] == "items") g->shown_items = size_t(std::max<int64_t>(0, ToInt(f[1])));
+      if (f[0] == "messages") g->shown_bytes = uintmax_t(std::max<int64_t>(0, ToInt(f[1])));
+      if (f[0] == "gold") gold = std::max<int64_t>(0, ToInt(f[1]));
+      if (f[0] == "xp") xp = std::max<int64_t>(0, ToInt(f[1]));
+    }
   }
+  std::lock_guard lock(g->mutex);
+  g->gold_given = gold;
+  g->xp_given = xp;
+  g->rewards_dirty = false;
+  UpdatePending();
 }
 
 void WriteShown() {
   const fs::path path = g->folder / "shown.txt";
   const fs::path temp = g->folder / "shown.txt.tmp";
+  int64_t gold = 0, xp = 0;
+  {
+    std::lock_guard lock(g->mutex);
+    gold = g->gold_given;
+    xp = g->xp_given;
+    g->rewards_dirty = false;
+  }
   {
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    out << "items\t" << g->shown_items << "\nmessages\t" << g->shown_bytes << "\n";
+    out << "items\t" << g->shown_items << "\nmessages\t" << g->shown_bytes << "\ngold\t" << gold << "\nxp\t"
+        << xp << "\n";
     if (!out) return;
   }
   std::error_code ec;
@@ -201,6 +252,7 @@ void PollSession() {
     g->connected = connected;
     g->pool = std::move(pool);
     g->session = std::move(session);
+    UpdateLevelCap();
     if (!folder.empty() && folder != g->folder) {
       g->folder = folder;
       g->item_counts.clear();
@@ -252,9 +304,18 @@ void PollItems(std::vector<Popup>& popups) {
     fresh.push_back(std::move(p));
   }
   for (Popup& p : fresh) Push(popups, std::move(p));
+  int64_t gold = 0, xp = 0;
+  for (const auto& [name, count] : counts) {
+    gold += AmountIn(name, "Gold (") * count;
+    xp += AmountIn(name, "XP (") * count;
+  }
   {
     std::lock_guard lock(g->mutex);
     g->item_counts = std::move(counts);
+    g->gold_received = gold;
+    g->xp_received = xp;
+    UpdatePending();
+    UpdateLevelCap();
   }
   if (total > g->shown_items || !g->shown_known) {
     g->shown_items = std::max(total, g->shown_items);
@@ -358,6 +419,12 @@ void Run() {
     PollItems(popups);
     PollMessages(popups);
     PollScouts();
+    bool dirty = false;
+    {
+      std::lock_guard lock(g->mutex);
+      dirty = g->rewards_dirty;
+    }
+    if (dirty) WriteShown();
     if (popups.empty()) continue;
     Trim(popups);
     {
@@ -413,6 +480,34 @@ bool ClientConnected() {
 }
 
 bool HasItem(std::string_view name) { return ItemCount(name) > 0; }
+
+int LevelCap() { return g ? g_level_cap.load(std::memory_order_relaxed) : 0; }
+
+bool RewardsPending() { return g && g_rewards_pending.load(std::memory_order_relaxed); }
+
+int64_t TakeGold() {
+  if (!RewardsPending()) return 0;
+  std::lock_guard lock(g->mutex);
+  const int64_t amount = std::max<int64_t>(0, g->gold_received - g->gold_given);
+  if (!amount) return 0;
+  g->gold_given = g->gold_received;
+  g->rewards_dirty = true;
+  UpdatePending();
+  REXLOG_INFO("Archipelago: {} gold from received items added to a gold pickup", amount);
+  return amount;
+}
+
+int64_t TakeXp() {
+  if (!RewardsPending()) return 0;
+  std::lock_guard lock(g->mutex);
+  const int64_t amount = std::max<int64_t>(0, g->xp_received - g->xp_given);
+  if (!amount) return 0;
+  g->xp_given = g->xp_received;
+  g->rewards_dirty = true;
+  UpdatePending();
+  REXLOG_INFO("Archipelago: {} XP from received items added to an XP award", amount);
+  return amount;
+}
 
 int ItemCount(std::string_view name) {
   if (!g) return 0;

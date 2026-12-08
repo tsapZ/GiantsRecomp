@@ -238,6 +238,8 @@ class GiantsrecompApp : public rex::ReXApp {
           [](const skylanders::portal::SkylanderInfo& sky, bool german, std::string* why) {
             return giantsrecomp::ap::FigureLocked(sky.id, sky.variant, german, why);
           });
+      // A plain USB portal becomes hybrid, so real toys go through the lock too.
+      skylanders::PortalLockChanged();
     }
     // The achievements list (F7, F4 > Spiel > Erfolge); the kernel's list exists from launch on.
     skylanders::RegisterAchievementsMenu(

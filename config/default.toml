@@ -110,17 +110,17 @@ registers = ["r30", "f11"]
 [[midasm_hook]]
 address = 0x821E4F94
 name = "ScriptMultiplyIntsHook"
-registers = ["r30", "r9"]
+registers = ["r30", "r9", "r11"]
 
 [[midasm_hook]]
 address = 0x821E4FD4
 name = "ScriptMultiplyFloatHook"
-registers = ["r30", "f13"]
+registers = ["r30", "f13", "f0"]
 
 [[midasm_hook]]
 address = 0x821E5000
 name = "ScriptMultiplyIntRightHook"
-registers = ["r30", "f11"]
+registers = ["r30", "f11", "f0"]
 
 # Telling the players' creatures (health_hook.cpp): 0x821D84B4 is in sub_821D8408, the
 # set-reference op's execute (vtable 820DF988 slot 27), right before it calls the target variable's

@@ -53,6 +53,7 @@ endif()
 set(GIANTSRECOMP_SOURCES
     src/main.cpp
     src/archipelago/ap_bridge.cpp
+    src/archipelago/ap_level_cap.cpp
     src/archipelago/ap_collection.cpp
     src/archipelago/ap_popup.cpp
     src/archipelago/ap_script_trace.cpp
