@@ -930,3 +930,7 @@ above and docs/roadmap.md.
 ## 2026-12-08: shared libraries
 
 - player 3's own nickname; no portal check over the game's join screen
+
+## 2026-12-09: shared libraries
+
+- Menu tab rows fit inside the menu; clearer F4 labels
