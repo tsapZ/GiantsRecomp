@@ -942,3 +942,7 @@ above and docs/roadmap.md.
 ## 2026-12-11: shared libraries
 
 - Ended threads released (long sessions keep less), failed allocations logged
+
+## 2026-12-11: frame rate stops at 144 (Core of Light #226)
+
+- A player saw the game run faster at high frame rates. Measured with the dev kit (route `giants_fps_speed`: four 3 s walks from the same spot in the hub, `kit/gfs_walks.py`): the same distance at 60, 75, 90 and 144 FPS, 2-5 % further at 154, 4.6 % at about 200 and 7 % at 240-270 game frames a second. The game clock keeps real time at every rate (`game_clock_log`: speed 1.000), so it is the game's own per-frame logic, not the clock clamp of #22. The F4 frame rate list now ends at 144, and a higher value from an older settings file runs at 144 (`CapFrameRateLimit`, logged); a command-line value stays as given, for tests and benchmarks. A PC that falls well short of its limit walks a bit slow (about 10 % at 112-118 FPS with limit 144 at scale 3, 3 % at a held 110); the menu text says to pick a rate the PC holds.

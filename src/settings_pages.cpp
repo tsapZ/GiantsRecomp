@@ -264,22 +264,23 @@ SettingsPage FrameRatePage() {
   // The game swaps with presentation interval 1 already; its 30 FPS come from the emulated vblank,
   // which the SDK runs at 30 Hz without a limit and at the limit's rate with one (measured: 60.0
   // and 143.9 FPS on the title screen with 60 and 144). Walking speed and the intro's pace stay
-  // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20.
+  // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20. Above
+  // about 150 parts of the game run faster (Core of Light #226), so the list ends at 144 and a
+  // higher value from the settings file is lowered at start (CapFrameRateLimit in giantsrecomp_app.h).
   page.settings.push_back(
       {"frame_rate_limit", "Frame rate", "Bildrate",
-       "The game was made for 30 FPS and keeps its normal speed at higher rates.\n"
-       "Best: your screen's refresh rate. If your PC can't reach it, the game simply runs as "
-       "fast as it can.",
-       "Das Spiel ist f\xC3\xBCr 30 FPS gemacht und l\xC3\xA4uft auch mit mehr FPS normal schnell.\n"
-       "Am besten: die Bildwiederholrate deines Bildschirms. Schafft dein PC das nicht, l\xC3\xA4uft "
-       "das Spiel einfach so schnell, wie er kann.",
+       "The game was made for 30 FPS and keeps its normal speed up to 144; above that, parts of "
+       "it run faster, so the list ends there.\n"
+       "Best: your screen's refresh rate (144 on faster screens), if your PC holds it. When it "
+       "falls short, the game may run a little slow.",
+       "Das Spiel ist f\xC3\xBCr 30 FPS gemacht und l\xC3\xA4uft bis 144 FPS normal schnell; "
+       "dar\xC3\xBC" "ber wird manches schneller, darum endet die Liste dort.\n"
+       "Am besten: die Bildwiederholrate deines Bildschirms (bei schnelleren 144), wenn dein PC sie "
+       "schafft. Schafft er sie nicht, kann das Spiel etwas zu langsam laufen.",
        {{"30", "30 (as on the console)", "30 (wie auf der Konsole)"},
         {"60", "60", "60"},
         {"120", "120", "120"},
-        {"144", "144", "144"},
-        {"165", "165", "165"},
-        {"200", "200", "200"},
-        {"240", "240", "240"}}});
+        {"144", "144", "144"}}});
   page.settings.push_back({"vsync", "VSync", "VSync",
                            "Waits for the screen before showing a frame.\n"
                            "On: the picture never tears in two when the camera moves.\n"
