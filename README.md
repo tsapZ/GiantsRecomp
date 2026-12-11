@@ -7,6 +7,14 @@
 </p>
 
 <p>
+<a href="https://github.com/tsapZ/GiantsRecomp/releases"><img src="https://img.shields.io/github/downloads/tsapZ/GiantsRecomp/total?label=downloads&labelColor=22315e&color=f2c14e" alt="Downloads"></a>
+<a href="https://github.com/tsapZ/GiantsRecomp/releases"><img src="https://img.shields.io/github/v/release/tsapZ/GiantsRecomp?include_prereleases&label=version&labelColor=22315e&color=f2c14e" alt="Latest version"></a>
+<a href="https://github.com/tsapZ/GiantsRecomp/issues"><img src="https://img.shields.io/github/issues-raw/tsapZ/GiantsRecomp?label=open%20issues&labelColor=22315e&color=f2c14e" alt="Open issues"></a>
+<a href="https://github.com/tsapZ/GiantsRecomp/issues?q=is%3Aissue%20state%3Aclosed"><img src="https://img.shields.io/github/issues-closed-raw/tsapZ/GiantsRecomp?label=closed%20issues&labelColor=22315e&color=f2c14e" alt="Closed issues"></a>
+<a href="https://github.com/tsapZ/GiantsRecomp/commits/main"><img src="https://img.shields.io/github/commit-activity/m/tsapZ/GiantsRecomp?label=commits&labelColor=22315e&color=f2c14e" alt="Commits per month"></a>
+</p>
+
+<p>
 <sub><a href="https://github.com/tsapZ/SkylandersCoreOfLight">Core of Light</a> (the launcher for all six) · <a href="#questions-people-ask">Questions</a> · <a href="#getting-started">Getting started</a> · <a href="#which-disc">Which disc</a> · <a href="#help">Help</a> · <a href="https://github.com/tsapZ/GiantsRecomp/issues/new/choose">Report a problem</a></sub>
 </p>
 
