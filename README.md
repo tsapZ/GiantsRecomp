@@ -166,7 +166,7 @@ new PC.
 
 ## Which disc
 
-The North American Xbox 360 disc: region-free `default.xex` (title `415608DA`), twelve languages on
+The North American Xbox 360 disc, sold in Europe too ("Skylanders - Giants (USA, Europe) (En,Fr,De,Es,It,Nl,Pt,Sv,No,Da,Fi)" in disc lists such as Redump): region-free `default.xex` (title `415608DA`), twelve languages on
 the disc. Its SHA-256 is in [docs/game/default.xex.sha256](docs/game/default.xex.sha256); the setup,
 the game and the launcher check it. Another pressing with the same code (another language set, for example) works as well: they also compare the code part of the file ([docs/game/default.xex.code](docs/game/default.xex.code)).
 
