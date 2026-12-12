@@ -57,9 +57,9 @@
 // this is on top of that -- for e.g. a large 4K monitor running at 100% OS scaling, which the SDK
 // can't distinguish from a small one (both report the same "DPI").
 REXCVAR_DEFINE_STRING(gpu_backend, "any", "GPU",
-                      "Graphics backend: any (D3D12 where available), d3d12 or vulkan (only in "
-                      "builds with Vulkan compiled in)")
-    .allowed({"any", "d3d12", "vulkan"})
+                      "Graphics backend: any (D3D12 where available), d3d12, vulkan (only in "
+                      "builds with Vulkan compiled in) or native (the native Vulkan renderer, experimental)")
+    .allowed({"any", "d3d12", "vulkan", "native"})
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_STRING(config_file, "", "Paths",
                       "Developer option: read and write this settings file instead of "
@@ -133,17 +133,16 @@ class GiantsrecompApp : public rex::ReXApp {
     if (!REXCVAR_GET(scene_size).empty() && !rex::cvar::HasNonDefaultValue("edram_tile_count")) {
       rex::cvar::SetFlagAsProgramDefault("edram_tile_count", "4096");
     }
-    // The Xenos GPU plugin renders the Xbox 360 command stream; without it nothing is drawn.
-    if (config.gpu_plugin.empty()) config.gpu_plugin = "xenos";
+    // The Xenos GPU plugin renders the Xbox 360 command stream; without it nothing is drawn. With
+    // gpu_backend = "native" the SDK's native Vulkan renderer instead (skylanders-portal
+    // settings_schema.h: LoadChosenGpuPlugin).
     // Loaded here with the backend gpu_backend names ("any": D3D12 when the plugin has it; Vulkan
     // only exists in builds configured with REXGLUE_USE_VULKAN=ON), not by the SDK right after this
     // function: the plugin's own settings (draw_resolution_scale_threshold, gpu_native_surfaces,
     // gpu_native_resolves_unscaled) only exist once it is loaded, and the defaults below set them.
     // Before that SetFlagByName fails ("Could not set ..." in the log, 2026-11-11); the settings file
     // and the command line are applied when a setting registers, defaults set in code are not.
-    if (!config.graphics) {
-      config.graphics = rex::system::LoadGpuPlugin(config.gpu_plugin, REXCVAR_GET(gpu_backend));
-    }
+    skylanders::LoadChosenGpuPlugin(config);
     // Some of the game's text (e.g. the autosave warning dialog) is already resolved by the time
     // OnPostSetup runs -- apply this as early as possible, before the XEX even loads.
     giantsrecomp::ApplyLanguageSetting();
@@ -189,8 +188,11 @@ class GiantsrecompApp : public rex::ReXApp {
     // the hub at 3x, uncapped: 122.6 -> 133.5 FPS (+8.9 %; at 2x the processor is the limit); a story
     // sweep of every level and pictures at a fixed spot looked the same as without (2026-11-10). Both
     // only when nothing set them.
-    SetDefaultIfUnset("gpu_native_surfaces", "true");
-    SetDefaultIfUnset("gpu_native_surfaces_keep", "D0x2->C0x2");
+    // The native Vulkan renderer has neither setting ("Could not set ..." in its log).
+    if (!skylanders::NativeRenderer()) {
+      SetDefaultIfUnset("gpu_native_surfaces", "true");
+      SetDefaultIfUnset("gpu_native_surfaces_keep", "D0x2->C0x2");
+    }
     // Giants reads its own figures and Spyro's Adventure's; later games' figures (of the same
     // characters too) it doesn't know.
     SetDefault("portal_menu_games", "Spyro's Adventure;Giants");
