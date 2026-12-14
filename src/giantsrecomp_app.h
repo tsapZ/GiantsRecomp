@@ -207,23 +207,21 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::ExportTitleMusicIfRequested(game_data_root(), TitleMusic());
   }
 
-  // Giants keeps its speed only up to about 150 game frames a second (Core of Light #226, measured
-  // 2026-12-11 with the dev kit's 3 s walks from the same spot: the same distance at 60, 75, 90 and
-  // 144 FPS, 2-5 % further at 154, 4.6 % at about 200, 7 % at 240-270). Above that, things the game
-  // moves per frame instead of per second run faster; the Cemu packs say the same of the Wii U
-  // version. Its game clock keeps real time at every rate (hooks/game_clock_hook.cpp), so the limit
-  // is the fix: the menu stops at 144, and a higher value from an older settings file runs at 144 (the
-  // next F4 save writes 144). A value from the command line stays as given and is never saved: tests
-  // and benchmarks run uncapped on purpose (the perf gate at 500), and SetFlagByName would mark it a
-  // runtime choice that outranks the command line and goes into the settings file. 0 (no limit)
-  // stays: the SDK runs the game at 30 then.
+  // Giants' physics never stepped less than 1/120 s, so above 120 game frames a second it ran faster
+  // than real time (Core of Light #226: 3 s walks from the same spot went 2-5 % further at 154 FPS,
+  // 7 % at 240-270). PhysicsStepMinimumHook (hooks/game_clock_hook.cpp, 2026-12-14) lowers that
+  // minimum to 1/600 s, so the menu goes to 240 like the other games and only a value above 600 from
+  // a settings file is lowered (the next F4 save writes 600). A value from the command line stays as
+  // given and is never saved: tests and benchmarks run uncapped on purpose (the perf gate at 500),
+  // and SetFlagByName would mark it a runtime choice that outranks the command line and goes into
+  // the settings file. 0 (no limit) stays: the SDK runs the game at 30 then.
   static void CapFrameRateLimit() {
-    constexpr int kMaxFrameRate = 144;
+    constexpr int kMaxFrameRate = 600;
     if (rex::cvar::GetFlagSource("frame_rate_limit") != rex::cvar::Source::kConfig) return;
     const int limit = std::atoi(rex::cvar::GetFlagByName("frame_rate_limit").c_str());
     if (limit <= kMaxFrameRate) return;
     if (rex::cvar::SetFlagByName("frame_rate_limit", std::to_string(kMaxFrameRate))) {
-      REXLOG_INFO("Frame rate: {} asked, {} used (the game runs faster above that)", limit,
+      REXLOG_INFO("Frame rate: {} asked, {} used (the physics runs faster above that)", limit,
                   kMaxFrameRate);
     }
   }
@@ -284,7 +282,7 @@ class GiantsrecompApp : public rex::ReXApp {
     giantsrecomp::InstallControllerPicture(game_data_root_);
     // 16x texture filtering unless the owner set his own (skylanders-portal settings_schema.h).
     skylanders::ApplyGraphicsDefaults();
-    // The frame rate stops at 144 (CapFrameRateLimit below).
+    // The frame rate stops at 600 (CapFrameRateLimit above: the physics step's new minimum).
     CapFrameRateLimit();
     // An HD texture pack in Documents\Skylanders\Textures\Giants, if there is one.
     skylanders::UseTexturePack(user_data_root(), "Giants");

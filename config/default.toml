@@ -195,6 +195,23 @@ address = 0x822F197C
 name = "GameClockMinStepHook"
 registers = ["f0", "f13", "r31"]
 
+# 0x8223C70C is in sub_8223C6C0, which hands out this frame's time step to the physics (sub_822420A0
+# passes it to the Havok world's step, sub_824C1350, once per frame) and to six other per-frame
+# callers. It keeps the frame's time (+100 of the time object, f0) between half and three times the
+# nominal step (+96, 1/60 s, f11); this address is the store that raises a shorter step to the half
+# (f13). So above 120 FPS every frame still stepped 1/120 s and the physics ran FPS/120 times as fast
+# (Core of Light #226: a 3 s walk at about 160 FPS went 7 % further than at 60). Found 2026-12-14 in
+# the dev kit by counting the calls of the Havok simulation's functions (vtable 8204E3BC) per second:
+# one step per frame, never shorter than 1/120 s. PhysicsStepMinimumHook (src/hooks/game_clock_hook.cpp)
+# keeps the frame's own step down to a tenth of the nominal one (600 FPS) and jumps over the store;
+# the walk then goes as far at 120-160 FPS as at 110 without the change. Safe: below 120 FPS the
+# branch before it never gets here, and the step still never reaches 0.
+[[midasm_hook]]
+address = 0x8223C70C
+name = "PhysicsStepMinimumHook"
+registers = ["f0", "f11", "f13"]
+jump_address_on_true = 0x8223C720
+
 # 0x82198530, 0x82198580, 0x82199988 and 0x821999B0 are the calls of the scene camera's set-up
 # (every frame with the camera's FOV; every frame 40 degrees wider; every third frame) to the
 # perspective builder sub_822D0240(r3 = projection matrix, f1 = horizontal FOV, f2 = vertical FOV,

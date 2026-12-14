@@ -15,6 +15,11 @@
 //
 // The midasm hook at 0x822F197C (config/default.toml) runs at the minimum's compare
 // (fcmpu cr6,f0,f13: f0 = the step, f13 = the minimum, r31 = the clock) and changes nothing.
+//
+// The physics has a minimum of its own: sub_8223C6C0 keeps the step it hands out each frame (to the
+// Havok world and six other per-frame callers) at no less than half the nominal 1/60 s, so above
+// 120 FPS the physics ran faster than real time (Core of Light #226; found 2026-12-14).
+// PhysicsStepMinimumHook lowers that minimum to a tenth (config/default.toml, 0x8223C70C).
 
 #include <atomic>
 #include <chrono>
@@ -58,4 +63,14 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
     g_frames = 0;
     g_since = now;
   }
+}
+
+// At 0x8223C70C, the store that raises a step shorter than the minimum (f13 = half the nominal step
+// f11) to it; f0 is the frame's own step, already stored. True keeps f0 (the jump goes past the
+// store); a step under a tenth of the nominal one (above 600 FPS, or 0) gets that tenth instead.
+bool PhysicsStepMinimumHook(PPCRegister& f0, PPCRegister& f11, PPCRegister& f13) {
+  const double floor = f11.f64 * 0.1;
+  if (f0.f64 >= floor) return true;
+  f13.f64 = floor;
+  return false;
 }
