@@ -203,9 +203,10 @@ registers = ["f0", "f13", "r31"]
 # (Core of Light #226: a 3 s walk at about 160 FPS went 7 % further than at 60). Found 2026-12-14 in
 # the dev kit by counting the calls of the Havok simulation's functions (vtable 8204E3BC) per second:
 # one step per frame, never shorter than 1/120 s. PhysicsStepMinimumHook (src/hooks/game_clock_hook.cpp)
-# makes the minimum half of the shortest frame the frame rate limit allows (at least 1/600 s) and
-# jumps over the store when the step is above it; the walk then goes as far at 120-160 FPS as at 110
-# without the change. Safe: with a limit up to 120 nothing changes, also for a step the game slows or
+# makes the minimum half of the shortest frame the emulated vblank allows (its rate is the most of
+# frame_rate_limit, video_mode_refresh_rate and guest_vblank_rate; at least 1/600 s) and jumps over
+# the store when the step is above it; the walk then goes as far at 120-160 FPS as at 110 without the
+# change. Safe: with a vblank up to 120 Hz nothing changes, also for a step the game slows or
 # stops (code reviews 2026-12-14); above, a slowed step still gets half of real time as at 60 FPS,
 # and no step gets shorter than 1/600 s (the frame rate stops at 600). The six other callers only add
 # up or multiply the step (no division in them, checked in the generated code).
