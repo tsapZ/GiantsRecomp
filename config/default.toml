@@ -207,7 +207,8 @@ registers = ["f0", "f13", "r31"]
 # jumps over the store when the step is above it; the walk then goes as far at 120-160 FPS as at 110
 # without the change. Safe: with a limit up to 120 nothing changes, also for a step the game slows or
 # stops (code reviews 2026-12-14); above, a slowed step still gets half of real time as at 60 FPS,
-# and no step gets shorter than 1/600 s.
+# and no step gets shorter than 1/600 s (the frame rate stops at 600). The six other callers only add
+# up or multiply the step (no division in them, checked in the generated code).
 [[midasm_hook]]
 address = 0x8223C70C
 name = "PhysicsStepMinimumHook"

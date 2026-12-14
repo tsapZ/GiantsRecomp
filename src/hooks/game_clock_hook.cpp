@@ -74,14 +74,15 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
 // s) to it; f0 is the frame's own step, already stored. With a frame rate limit up to 120 the
 // game's own minimum stays (a slowed or stopped step too). Above, the minimum is half the shortest
 // frame the limit allows, so a normal step is kept and a slowed one still gets at least half of
-// real time, as at 60 FPS; never under a fifth of the game's minimum (1/600 s), so a step never
-// gets smaller than at 600 FPS. True keeps f0 (the jump goes past the store); otherwise f13 is the
-// step stored.
+// real time, as at 60 FPS; never under a fifth of the game's minimum (1/600 s, so the frame rate
+// stops at 600: CapFrameRateLimit) and never above it. True keeps f0 (the jump goes past the store);
+// otherwise f13 is the step stored.
 bool PhysicsStepMinimumHook(PPCRegister& f0, PPCRegister& f13) {
   const int32_t limit = REXCVAR_GET(frame_rate_limit);
   if (limit <= 120) return false;
   double floor = 0.5 / limit;
   if (floor < f13.f64 * 0.2) floor = f13.f64 * 0.2;
+  if (floor > f13.f64) floor = f13.f64;
   if (f0.f64 >= floor) return true;
   f13.f64 = floor;
   return false;

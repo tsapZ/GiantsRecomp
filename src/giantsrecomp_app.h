@@ -207,6 +207,25 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::ExportTitleMusicIfRequested(game_data_root(), TitleMusic());
   }
 
+  // Giants' physics never stepped less than 1/120 s, so above 120 game frames a second it ran faster
+  // than real time (Core of Light #226). PhysicsStepMinimumHook (hooks/game_clock_hook.cpp,
+  // 2026-12-14) lowers that minimum with the frame rate limit, down to 1/600 s, so a value above 600
+  // from the settings file runs at 600 (the next F4 save writes 600; the menu ends at 165). A value
+  // from the command line stays as given and is never saved: tests and benchmarks run uncapped on
+  // purpose (the perf gate at 500), and SetFlagByName would mark it a runtime choice that outranks
+  // the command line and goes into the settings file. 0 (no limit) stays: the SDK runs the game at 30
+  // then.
+  static void CapFrameRateLimit() {
+    constexpr int kMaxFrameRate = 600;
+    if (rex::cvar::GetFlagSource("frame_rate_limit") != rex::cvar::Source::kConfig) return;
+    const int limit = std::atoi(rex::cvar::GetFlagByName("frame_rate_limit").c_str());
+    if (limit <= kMaxFrameRate) return;
+    if (rex::cvar::SetFlagByName("frame_rate_limit", std::to_string(kMaxFrameRate))) {
+      REXLOG_INFO("Frame rate: {} asked, {} used (the physics runs faster above that)", limit,
+                  kMaxFrameRate);
+    }
+  }
+
   void OnPostSetup() override {
     // One figure folder for every game (Documents\Skylanders\Figures), like the real figures next
     // to the portal; the first start copies this game's old per-game folder into it.
@@ -263,6 +282,8 @@ class GiantsrecompApp : public rex::ReXApp {
     giantsrecomp::InstallControllerPicture(game_data_root_);
     // 16x texture filtering unless the owner set his own (skylanders-portal settings_schema.h).
     skylanders::ApplyGraphicsDefaults();
+    // The frame rate stops at 600 (CapFrameRateLimit above: the physics step's lower bound).
+    CapFrameRateLimit();
     // An HD texture pack in Documents\Skylanders\Textures\Giants, if there is one.
     skylanders::UseTexturePack(user_data_root(), "Giants");
     // Estimate the EDRAM extent of draws without clipping by running their vertex shader on the
