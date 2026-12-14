@@ -73,10 +73,12 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
 // At 0x8223C70C, the store that raises a step shorter than the minimum (f13 = half the nominal 1/60
 // s) to it; f0 is the frame's own step, already stored. With a frame rate limit up to 120 the
 // game's own minimum stays (a slowed or stopped step too). Above, the minimum is half the shortest
-// frame the limit allows, so a normal step is kept and a slowed one still gets at least half of
-// real time, as at 60 FPS; never under a fifth of the game's minimum (1/600 s, so the frame rate
-// stops at 600: CapFrameRateLimit) and never above it. True keeps f0 (the jump goes past the store);
-// otherwise f13 is the step stored.
+// frame the limit allows, so a normal step is kept and a slowed one still gets half of real time as
+// at 60 FPS while the PC holds the limit (less when it falls short, but never less than the game's
+// own step). The game never runs more frames than the limit: the SDK holds every VdSwap to it
+// (ThrottleGuestTickRate), whatever the vblank's rate. Never under a fifth of the game's minimum
+// (1/600 s, so the frame rate stops at 600: CapFrameRateLimit) and never above it. True keeps f0
+// (the jump goes past the store); otherwise f13 is the step stored.
 bool PhysicsStepMinimumHook(PPCRegister& f0, PPCRegister& f13) {
   const int32_t limit = REXCVAR_GET(frame_rate_limit);
   if (limit <= 120) return false;
