@@ -19,8 +19,8 @@
 // The physics has a minimum of its own: sub_8223C6C0 keeps the step it hands out each frame (to the
 // Havok world and six other per-frame callers) at no less than half the nominal 1/60 s, so above
 // 120 FPS the physics ran faster than real time (Core of Light #226; found 2026-12-14).
-// PhysicsStepMinimumHook makes that minimum half of the frame's real time when that is less
-// (config/default.toml, 0x8223C70C); GameClockMinStepHook measures the real time once per frame.
+// PhysicsStepMinimumHook makes that minimum half of the shortest frame the frame rate limit allows
+// when that is less (config/default.toml, 0x8223C70C).
 
 #include <atomic>
 #include <chrono>
@@ -29,6 +29,10 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
+
+// The SDK's frame rate limit (ui/presenter.cpp): the emulated vblank's rate, so the most frames a
+// second the game draws; 0 is no limit, and the SDK then runs the game at 30.
+REXCVAR_DECLARE(int32_t, frame_rate_limit);
 
 REXCVAR_DEFINE_BOOL(game_clock_log, false, "Debug",
                     "Log every 5 s how much game time passed against real time (developer tool "
@@ -43,11 +47,6 @@ double g_game_time = 0.0;
 uint32_t g_frames = 0;
 Clock::time_point g_since{};
 
-// Real time between the last two game clock steps (one per frame), for PhysicsStepMinimumHook; 0
-// until two frames ran.
-Clock::time_point g_last_frame{};
-std::atomic<double> g_real_frame_seconds{0.0};
-
 }  // namespace
 
 void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
@@ -55,13 +54,8 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
   if (!logged.exchange(true)) {
     REXLOG_INFO("Game clock {:08X}: minimum step {:.6f} s", r31.u32, f13.f64);
   }
-  const auto now = Clock::now();
-  if (g_last_frame != Clock::time_point{}) {
-    g_real_frame_seconds.store(std::chrono::duration<double>(now - g_last_frame).count(),
-                               std::memory_order_relaxed);
-  }
-  g_last_frame = now;
   if (!REXCVAR_GET(game_clock_log)) return;
+  const auto now = Clock::now();
   if (g_since == Clock::time_point{}) g_since = now;
   g_game_time += f0.f64 > f13.f64 ? f0.f64 : f13.f64;
   ++g_frames;
@@ -77,14 +71,17 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
 }
 
 // At 0x8223C70C, the store that raises a step shorter than the minimum (f13 = half the nominal 1/60
-// s) to it; f0 is the frame's own step, already stored. The minimum becomes half of the frame's real
-// time when that is less: at 60 FPS and below it stays the game's own (a slowed or paused step too),
-// above it a normal step (about the frame's real time) is kept. True keeps f0 (the jump goes past the
-// store); otherwise f13 is the step stored.
+// s) to it; f0 is the frame's own step, already stored. With a frame rate limit up to 120 the
+// game's own minimum stays (a slowed or stopped step too). Above, the minimum is half the shortest
+// frame the limit allows, so a normal step is kept and a slowed one still gets at least half of
+// real time, as at 60 FPS; never under a fifth of the game's minimum (1/600 s), so a step never
+// gets smaller than at 600 FPS. True keeps f0 (the jump goes past the store); otherwise f13 is the
+// step stored.
 bool PhysicsStepMinimumHook(PPCRegister& f0, PPCRegister& f13) {
-  const double real = g_real_frame_seconds.load(std::memory_order_relaxed);
-  if (real <= 0.0) return false;
-  const double floor = real * 0.5 < f13.f64 ? real * 0.5 : f13.f64;
+  const int32_t limit = REXCVAR_GET(frame_rate_limit);
+  if (limit <= 120) return false;
+  double floor = 0.5 / limit;
+  if (floor < f13.f64 * 0.2) floor = f13.f64 * 0.2;
   if (f0.f64 >= floor) return true;
   f13.f64 = floor;
   return false;
