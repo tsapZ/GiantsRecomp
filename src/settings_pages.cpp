@@ -265,8 +265,8 @@ SettingsPage FrameRatePage() {
   // which the SDK runs at 30 Hz without a limit and at the limit's rate with one (measured: 60.0
   // and 143.9 FPS on the title screen with 60 and 144). Walking speed and the intro's pace stay
   // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20. Above 120
-  // the physics ran faster until PhysicsStepMinimumHook (Core of Light #226, 2026-12-14), so the
-  // list now goes to 240 like the other games (CapFrameRateLimit in giantsrecomp_app.h stops at 600).
+  // the physics ran faster until PhysicsStepMinimumHook (Core of Light #226, 2026-12-14; the list
+  // stopped at 144 from 2026-12-11), so it goes to 240 like the other games.
   page.settings.push_back(
       {"frame_rate_limit", "Frame rate", "Bildrate",
        "The game was made for 30 FPS and keeps its normal speed at higher rates too.\n"
