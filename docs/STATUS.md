@@ -975,3 +975,7 @@ above and docs/roadmap.md.
 ## 2026-12-14: shared libraries
 
 - Groundwork in the shared code for a later feature (nothing changes yet)
+
+## 2026-12-16: shared libraries
+
+- Portal menu: a trap's list shows the villains you have caught first; the card stands for the trap put on last
