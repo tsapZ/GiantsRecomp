@@ -256,40 +256,7 @@ SettingsPage GraphicsPage() {
        "An: HUD und Men\xC3\xBCs in ihren eigenen Proportionen an den Fensterr\xC3\xA4ndern statt "
        "gestreckt.\n"
        "Aus: auf die Fensterbreite gestreckt."});
-  return page;
-}
-
-SettingsPage FrameRatePage() {
-  SettingsPage page{"Frame rate", "Bildrate", {}};
-  // The game swaps with presentation interval 1 already; its 30 FPS come from the emulated vblank,
-  // which the SDK runs at 30 Hz without a limit and at the limit's rate with one (measured: 60.0
-  // and 143.9 FPS on the title screen with 60 and 144). Walking speed and the intro's pace stay
-  // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20. Above 120
-  // the physics ran faster until PhysicsStepMinimumHook (Core of Light #226, 2026-12-14; the list
-  // stopped at 144 from 2026-12-11). It now ends at 165, the most this PC reaches in the hub (walks
-  // measured there); 200 and 240 wait for a player's test on a faster PC.
-  page.settings.push_back(
-      {"frame_rate_limit", "Frame rate", "Bildrate",
-       "The game was made for 30 FPS and keeps its normal speed at higher rates too.\n"
-       "Best: your screen's refresh rate, if your PC holds it. When it falls short, the game may "
-       "run a little slow.",
-       "Das Spiel ist f\xC3\xBCr 30 FPS gemacht und l\xC3\xA4uft auch mit mehr normal schnell.\n"
-       "Am besten: die Bildwiederholrate deines Bildschirms, wenn dein PC sie schafft. Schafft er "
-       "sie nicht, kann das Spiel etwas zu langsam laufen.",
-       {{"30", "30 (as on the console)", "30 (wie auf der Konsole)"},
-        {"60", "60", "60"},
-        {"120", "120", "120"},
-        {"144", "144", "144"},
-        {"165", "165", "165"}}});
-  page.settings.push_back({"vsync", "VSync", "VSync",
-                           "Waits for the screen before showing a frame.\n"
-                           "On: the picture never tears in two when the camera moves.\n"
-                           "Off: reacts a tiny bit faster but may tear; with a FreeSync or G-Sync screen it follows "
-                           "the game's frame rate instead.",
-                           "Wartet vor jedem Bild auf den Bildschirm.\n"
-                           "An: Das Bild rei\xC3\x9Ft bei Kamerabewegungen nie in zwei Teile.\n"
-                           "Aus: reagiert minimal schneller, kann aber rei\xC3\x9F" "en; mit einem FreeSync- "
-                           "oder G-Sync-Bildschirm folgt er dann der Bildrate des Spiels."});
+  // For the few who need them: how the game is drawn, and on what.
   page.settings.push_back(
       {"render_target_path_d3d12", "Render path", "Renderpfad",
        "How the Xbox 360's graphics memory is emulated.\n"
@@ -332,6 +299,41 @@ SettingsPage FrameRatePage() {
   return page;
 }
 
+SettingsPage FrameRatePage() {
+  SettingsPage page{"Frame rate", "Bildrate", {}};
+  // The game swaps with presentation interval 1 already; its 30 FPS come from the emulated vblank,
+  // which the SDK runs at 30 Hz without a limit and at the limit's rate with one (measured: 60.0
+  // and 143.9 FPS on the title screen with 60 and 144). Walking speed and the intro's pace stay
+  // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20. Above 120
+  // the physics ran faster until PhysicsStepMinimumHook (Core of Light #226, 2026-12-14; the list
+  // stopped at 144 from 2026-12-11). It now ends at 165, the most this PC reaches in the hub (walks
+  // measured there); 200 and 240 wait for a player's test on a faster PC.
+  page.settings.push_back(
+      {"frame_rate_limit", "Frame rate limit", "Bildraten-Limit",
+       "The game was made for 30 FPS and keeps its normal speed at higher rates too.\n"
+       "Best: your screen's refresh rate, if your PC holds it. When it falls short, the game may "
+       "run a little slow.",
+       "Das Spiel ist f\xC3\xBCr 30 FPS gemacht und l\xC3\xA4uft auch mit mehr normal schnell.\n"
+       "Am besten: die Bildwiederholrate deines Bildschirms, wenn dein PC sie schafft. Schafft er "
+       "sie nicht, kann das Spiel etwas zu langsam laufen.",
+       {{"30", "30 (as on the console)", "30 (wie auf der Konsole)"},
+        {"60", "60", "60"},
+        {"120", "120", "120"},
+        {"144", "144", "144"},
+        {"165", "165", "165"}}});
+  page.settings.push_back({"vsync", "VSync", "VSync",
+                           "Waits for the screen before showing a frame.\n"
+                           "On: the picture never tears in two when the camera moves.\n"
+                           "Off: reacts a tiny bit faster but may tear; with a FreeSync or G-Sync screen it follows "
+                           "the game's frame rate instead.",
+                           "Wartet vor jedem Bild auf den Bildschirm.\n"
+                           "An: Das Bild rei\xC3\x9Ft bei Kamerabewegungen nie in zwei Teile.\n"
+                           "Aus: reagiert minimal schneller, kann aber rei\xC3\x9F" "en; mit einem FreeSync- "
+                           "oder G-Sync-Bildschirm folgt er dann der Bildrate des Spiels."});
+  skylanders::AddFrameRateDisplay(page);
+  return page;
+}
+
 SettingsPage GamePage() {
   SettingsPage page{"Game", "Spiel", {}};
   // The languages of src/localization.cpp; German, Italian and Spain's Spanish through the region
@@ -368,7 +370,8 @@ SettingsPage GamePage() {
                            "Skips the long movie at the start of a new game.",
                            "\xC3\x9C" "berspringt den langen Film beim Start eines neuen Spiels."});
   // hooks/attribute_cheats_hook.cpp: a cutscene's or talk line's "skippable" read as yes (as Trap Team's).
-  page.settings.push_back({"skip_talks", "Skip talks", "Gespr\xC3\xA4" "che \xC3\xBC" "berspringen",
+  page.settings.push_back({"skip_talks", "Let B skip every talk",
+                           "Gespr\xC3\xA4" "che mit B \xC3\xBC" "berspringbar",
                            "The skip button skips every cutscene and talk in the levels, also the ones "
                            "the game only lets you skip when you play a level again. Nothing is skipped "
                            "without a press.",
@@ -513,7 +516,7 @@ SettingsPage ControlsPage() {
   page.settings.push_back(skylanders::PlayerMenuSetting());
   page.settings.push_back(ButtonSetting(
       "settings_menu_buttons", "Settings menu", "Einstellungsmen\xC3\xBC",
-      "Opens this menu (keyboard: F4).", "\xC3\x96" "ffnet dieses Men\xC3\xBC (Tastatur: F4).",
+      "Opens this menu (keyboard: F4). With Back+X, Quick swap has no button.", "\xC3\x96" "ffnet dieses Men\xC3\xBC (Tastatur: F4). Mit Back+X hat der Schnelltausch keine Taste.",
       {{"back+rb", "Back+RB", "Back+RB"}, {"back+x", "Back+X", "Back+X"}}));
   // No "Aus" here (it was until 2026-10-23): with it a controller could no longer open this
   // menu, nor its Erfolge or Spiel beenden.
@@ -584,8 +587,8 @@ std::vector<SettingsPage> BuildSettingsPages(std::function<void()> open_all_sett
                                      ControlsPage(), ExtrasPage(), skylanders::ModsPage("giants")};
   SettingsPage advanced{"Advanced", "Erweitert", {}};
   Setting all;
-  all.en = "All settings (developers, keyboard and mouse)";
-  all.de = "Alle Einstellungen (Entwickler, Tastatur und Maus)";
+  all.en = "All settings (for developers)";
+  all.de = "Alle Einstellungen (f\xC3\xBCr Entwickler)";
   all.help_en =
       "The SDK's full list of every setting (F10). Its \"Save to config\" button rewrites the "
       "whole settings file and drops its comments; this menu saves only what you change.";
