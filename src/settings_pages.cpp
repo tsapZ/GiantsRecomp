@@ -431,6 +431,14 @@ SettingsPage PortalPage() {
        "Wenn das Spiel nach einem Skylander fragt, \xC3\xB6" "ffnet sich das Portal-Men\xC3\xBC "
        "f\xC3\xBCr diesen Spieler."});
   page.settings.push_back(
+      {"portal_menu_classic", "Classic portal menu", "Klassisches Portal-Men\xC3\xBC",
+       "How the portal menu looks.\n"
+       "Off: a column per element, and the chosen Skylander stands in a stone portal.\n"
+       "On: the earlier look, framed cards with names, one element at a time.",
+       "Wie das Portal-Men\xC3\xBC aussieht.\n"
+       "Aus: eine Spalte je Element, der gew\xC3\xA4hlte Skylander steht in einem Steinportal.\n"
+       "Ein: die fr\xC3\xBChere Ansicht, gerahmte Karten mit Namen, ein Element nach dem anderen."});
+  page.settings.push_back(
       {"portal_menu_owned_only", "Only my figures", "Nur eigene Figuren",
        "The portal menu lists only the figures you have a figure file for, in "
        "Documents\\Skylanders\\Figures (for example dumps of your own toys).\n"
