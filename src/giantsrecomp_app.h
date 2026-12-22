@@ -39,6 +39,7 @@
 #include "localization.h"
 #include "portal_rex/achievements_ui.h"
 #include "portal_rex/discord_presence.h"
+#include "portal_rex/player_places.h"
 #include "portal_rex/portal_menu.h"
 #include "portal_rex/portal_menu_input.h"
 #include "portal_rex/player_menu.h"
@@ -338,7 +339,11 @@ class GiantsrecompApp : public rex::ReXApp {
   }
 
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
+    // The game's name in the title bar, the taskbar and Alt+Tab, not the program's and the SDK's version.
+    if (window()) window()->SetTitle(SKYLANDERS_GAME_TITLE);
     skylanders::RegisterPortalMenu(drawer, &app_context(), immediate_drawer());
+    // The swap wheel over the Skylander: src/hooks/player_place_hook.cpp tells where it is (Core of Light #280).
+    skylanders::UsePlayerPlaces();
     // Giants writes the gold to the toy only at area changes: lifting the Skylander when the portal menu
     // opens and putting it back with B lost the gold collected since (Core of Light #99).
     skylanders::KeepSkylanderOnWhileMenuOpen(true);

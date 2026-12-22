@@ -80,6 +80,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/soul_gem_hook.cpp
     src/hooks/ultrawide_hook.cpp
     src/hooks/where_hook.cpp
+    src/hooks/player_place_hook.cpp
     src/hooks/world_query_hook.cpp
 )
 
