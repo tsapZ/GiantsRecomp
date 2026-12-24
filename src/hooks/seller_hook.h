@@ -9,9 +9,8 @@
 
 namespace giantsrecomp {
 
-// Before the script system's update (where_hook.cpp), every frame: the level, and whether its player has been put in his
-// place and nothing loads.
-void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool settled);
+// Before the script system's update (where_hook.cpp), every frame: the level, and whether the game loads nothing.
+void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool idle);
 
 // The update of one actor (player_place_hook.cpp): before it, true for the seller himself, then SellerActorDone after it.
 bool SellerActor(uint8_t* base, uint32_t actor);

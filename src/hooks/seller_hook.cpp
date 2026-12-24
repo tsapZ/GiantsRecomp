@@ -219,7 +219,7 @@ void Asked(PPCContext& ctx, uint8_t* base, uint32_t op) {
 
 }  // namespace
 
-void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool settled) {
+void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool idle) {
   const uint32_t model = g_model;
   g_model = 0;
   if (!level.starts_with("Level_Hub_")) {
@@ -237,9 +237,10 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   skylanders::run::SellerSight sight;
   const uint32_t first = Skylander(base, 0);
   sight.in_hub = true;
-  sight.calm = settled && first && model && Plays(base, model);
+  // The game's own state only, no clock of the PC's: two linked copies make him in the same frame.
+  sight.calm = idle && first && model && Plays(base, model);
   sight.there = g_copy && g_seen;
-  sight.may_open = settled;  // the press itself only gets through without another talk and without a menu
+  sight.may_open = idle;  // the press itself only gets through without another talk and without a menu
   sight.players = (first ? 1u : 0u) | (Skylander(base, 1) ? 2u : 0u);
   if (skylanders::run::SellerFrame(sight).make && sight.calm) MakeSeller(ctx, base, model, first);
 }
