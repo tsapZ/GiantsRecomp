@@ -1,4 +1,4 @@
-// A third player, second step (experimental, off by default: extra_players). Giants keeps its players in a script list, not
+// A third player, third step (experimental, off by default: extra_players). Giants keeps its players in a script list, not
 // in tables two wide as Spyro's Adventure does, and most of its scripts walk that list. So the list gets a third entry and
 // the game's own scripts do the rest: a third pad's A joins, and the third Skylander is spawned by "Portal - Enter Object".
 //
@@ -7,7 +7,8 @@
 // next level. Known gaps: his health panel lies over player 1's, the camera and the leash follow players 1 and 2 only,
 // nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
 // swapped while he plays (his copy is made from what that figure loaded). His Skylander gets no targeting set either
-// ("Activate/Deactivate Minion" hands those out for the first and second controller only). Not run yet.
+// ("Activate/Deactivate Minion" hands those out for the first and second controller only). First run 2026-12-24: he comes in
+// and stands in the world. 8. and 9. are what was wrong there and have not run yet.
 //
 // How the scripts work here (Alchemy script objects; read 2026-12-24 in the recompiled code and Level_214 snapshots):
 //  - An op has its left side's path at +0x1C and its right side at +0x20 or +0x24. A path or list has its count at +8 and
@@ -36,10 +37,16 @@
 //  7. The level change. "Portal - Clean Up on Level Transition" lets every loaded object leave, "Game - Init Minions in
 //     Level" lets every player with loaded data enter again. Player 3's object is not in that list (4.), would keep its
 //     "entered" and so never enter: the clean-up's walk over the list sees it as a fourth.
+//  8. His pad. "Minion - setup pre descriptions" (ops 53 to 56) and "Anim - Initialize Character Locomotions" (132 to 135) ask
+//     whether the actor is player 1's and else take the second controller: player 3 walked with player 2's pad. When that was
+//     asked about his actor, the second controller is his.
+//  9. His place. Everybody is put at the first free direction around player 1 or the level's start, and characters do not
+//     count as in the way: player 3 came in on player 2's head. His search starts on the other side.
 //
 // All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -88,6 +95,7 @@ using GuestFunction = void (*)(PPCContext& __restrict, uint8_t*);
 constexpr uint32_t kStruct = 0x820E1038, kNumber = 0x820DF500, kReference = 0x820DF750, kActorReference = 0x820DF7C0;
 constexpr uint32_t kList = 0x820DF480;        // ScriptSetList
 constexpr uint32_t kSetReference = 0x820DF988;
+constexpr uint32_t kSetValue = 0x820E1178;      // its right side, an expression (kExpression) lying in the op, at +0x20
 constexpr uint32_t kFindVariable = 0x820DFB68;  // its name at +0x24
 constexpr uint32_t kFoundVariable = 0x38;       // in a find variable: what it found (its getter sub_821D6688: lwz r10,56(r3))
 constexpr uint32_t kExpression = 0x820DD808;    // its left side's path at +8
@@ -113,6 +121,8 @@ uint32_t g_third_controller = 0;  // player 3's controller object while he plays
 uint32_t g_third_pad = 0;         // the last one he had: "Unjoin" clears "playing" before his Skylander is taken off
 bool g_third_enters = false;      // the macro that runs was handed player 3's controller
 bool g_third_exits = false;       // "Portal - Exit Object" runs for player 3's object
+uint32_t g_third_asked_at = 0;    // the check "is this actor player 1's?" when the last one was about player 3's, else 0
+bool g_third_is_placed = false;   // the scripts look for a place for player 3
 bool g_last_is_third = false;     // for the one op that runs now
 uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
 uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
@@ -250,10 +260,19 @@ void Keep(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t object) {
   if (Scratch(base)) Call(sub_82187250, ctx, base, g_scratch + slot, object);
 }
 
-// The named actor reference "Minion - Player 2" when that is the whole path, or 0. A global's name is at +8.
-uint32_t SecondActor(uint8_t* base, uint32_t path) {
+// The named actor reference "Minion - Player 1" or "2" when that is the whole path, or 0. A global's name is at +8.
+uint32_t PlayerActor(uint8_t* base, uint32_t path, std::string_view name) {
   const uint32_t item = Count(base, path) == 1 ? Item(base, path, 0) : 0;
-  return Is(base, item, kActorReference) && Named(base, item + 8, "Minion - Player 2") ? item : 0;
+  return Is(base, item, kActorReference) && Named(base, item + 8, name) ? item : 0;
+}
+uint32_t SecondActor(uint8_t* base, uint32_t path) { return PlayerActor(base, path, "Minion - Player 2"); }
+
+// What a path to a reference points to. Asked right after the op that set it: the resolver writes only what every op sets
+// anew for itself.
+uint32_t ObjectAt(PPCContext& ctx, uint8_t* base, uint32_t path) {
+  if (!Scratch(base)) return 0;
+  SetWord(base, g_scratch, 0);
+  return Call(sub_821DFB08, ctx, base, g_scratch, path) ? Word(base, kResolvedObject) : 0;
 }
 
 // Whether the path is "portal control data.<list>": the first is a global reference of that name to the portal's struct.
@@ -294,6 +313,11 @@ bool ThirdEntry(PPCContext& ctx, uint8_t* base, uint32_t list) {
   return false;
 }
 
+// The controller an entry's Skylander listens to: minion local desc.Controller Tracker.info controller ref.
+uint32_t ListensTo(uint8_t* base, uint32_t entry) {
+  return Target(base, Field(base, Target(base, entry, "minion local desc"), "Controller Tracker"), "info controller ref");
+}
+
 // The list in the log: a line when who plays with what changes, and where all three are every two seconds.
 void LogPlayers(uint8_t* base) {
   using Clock = std::chrono::steady_clock;
@@ -304,8 +328,8 @@ void LogPlayers(uint8_t* base) {
   for (uint32_t i = 0; i < 3; ++i) {
     const uint32_t entry = Item(base, g_players, i);
     const uint32_t actor = Target(base, entry, "minion");
-    state += fmt::format("{}{}: playing {} controller {:08X} actor {:08X} loaded {:08X}", i ? "; " : "", i + 1,
-                         Number(base, entry, "playing"), Target(base, entry, "controller"), actor,
+    state += fmt::format("{}{}: playing {} controller {:08X} actor {:08X} listens to {:08X} loaded {:08X}", i ? "; " : "", i + 1,
+                         Number(base, entry, "playing"), Target(base, entry, "controller"), actor, ListensTo(base, entry),
                          Target(base, entry, "loaded data"));
     all = all && actor;
     if (!actor) continue;
@@ -376,13 +400,67 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of player 1's loaded object {:08X}", copy, source);
 }
 
+// ---- 9. A place of his own ----------------------------------------------------------------------------------------------
+
+// Whether the loop tries places around an actor: "loop value (8)", and one of the next ops sets the angle to 45 times this
+// loop's turn (a set value with an expression whose right side, +0x10, is the loop itself). The two that place a player:
+// "Portal - Enter Object" (op 126, around the first of "Minions") and "Portal - Minion Entry Find Safe Location" (op 5, around
+// the level's start). Their angle ops lie 0x28 and 0x128 behind the loop.
+bool LooksAround(uint8_t* base, uint32_t op) {
+  for (uint32_t at = op + kLoopValueSize; at < op + 0x180; at += 4) {
+    if (Word(base, at) != kSetValue) continue;
+    const uint32_t angle = Word(base, at + 0x20);
+    const uint32_t factor = Is(base, angle, kExpression) ? Word(base, angle + 0x10) : 0;
+    if (Count(base, factor) == 1 && Item(base, factor, 0) == op) return true;
+  }
+  return false;
+}
+
+// The turn to start with. The game takes the first direction with floor: 0 degrees for everybody, and its rays do not see
+// Skylanders, so player 3 stood on player 2 (run of 2026-12-24: both at -9.14 21.15, player 1 at -9.14 18.10). The step is 10
+// feet along (sin, cos) of the angle in x and z (op "move" sub_821CD6B8, its +0x20 = 0: the world's axes), which is what
+// those numbers show. The opposite side first; a direction that ends at another player is passed over. At a level's start
+// the others may not stand there yet: then it is the opposite side.
+uint32_t FreeTurn(uint8_t* base) {
+  constexpr float kStep = 3.048f, kNear = 1.5f, kEighth = 0.785398f;
+  float x[2], z[2];
+  uint32_t others = 0;
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t actor = Target(base, Item(base, g_players, i), "minion");
+    if (!actor) continue;
+    x[others] = rex::memory::load_and_swap<float>(base + actor + 0x3C);
+    z[others++] = rex::memory::load_and_swap<float>(base + actor + 0x44);
+  }
+  for (const uint32_t turn : {4u, 2u, 6u, 3u, 5u, 1u, 7u}) {
+    const float dx = kStep * std::sin(kEighth * float(turn)), dz = kStep * std::cos(kEighth * float(turn));
+    bool free = true;
+    for (uint32_t from = 0; from < others; ++from) {
+      for (uint32_t to = 0; to < others; ++to) free = free && std::hypot(x[from] + dx - x[to], z[from] + dz - z[to]) > kNear;
+    }
+    if (free) return turn;
+  }
+  return 4;
+}
+
 }  // namespace
 
 REX_HOOK_RAW(sub_821E2530) {
   uint32_t next = 0;
   const uint32_t op = ctx.r3.u32;
-  if (!On() || !PlayersLoop(base, op, next)) return __imp__sub_821E2530(ctx, base);
-  g_third_enters = g_third_exits = false;
+  if (!On() || !PlayersLoop(base, op, next)) {
+    __imp__sub_821E2530(ctx, base);
+    // Eight turns still, from another one on: the angle goes past 360 degrees, nothing else in these loops uses the turn.
+    if (g_third_is_placed && g_players && Word(base, op + 0x24) == 8 && Word(base, op + 0x1C) == 0 && LooksAround(base, op)) {
+      g_third_is_placed = false;
+      const uint32_t turn = FreeTurn(base);
+      SetWord(base, op + 0x1C, turn);
+      SetWord(base, op + 0x24, turn + 8);
+      REXLOG_INFO("Extra players: player 3's place is looked for from {} degrees on", 45 * turn);
+    }
+    return;
+  }
+  g_third_enters = g_third_exits = g_third_is_placed = false;
+  g_third_asked_at = 0;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
   g_players = ThirdEntry(ctx, base, list) ? list : 0;
@@ -471,9 +549,15 @@ REX_HOOK_RAW(sub_821D4938) {
 // macro (no script runs in between) and ends with the players' next loop.
 REX_HOOK_RAW(sub_821D7948) {
   if (!On() || !g_third_controller) return __imp__sub_821D7948(ctx, base);
-  const uint32_t path = Word(base, ctx.r3.u32 + 0x1C);
+  const uint32_t op = ctx.r3.u32, left = Word(base, op + 0x1C), right = Word(base, op + 0x24);
   __imp__sub_821D7948(ctx, base);
-  if (PathIs(base, path, "player")) g_third_enters = Word(base, kCheckedObject) == g_third_controller;
+  if (PathIs(base, left, "player")) g_third_enters = Word(base, kCheckedObject) == g_third_controller;
+  // 8. "Is this actor player 1's?", either way round, asked for player 3's actor: the "else" behind it means player 2.
+  if (PlayerActor(base, right, "Minion - Player 1")) {
+    g_third_asked_at = Kept(base, kActorSlot) && Word(base, kCheckedObject) == Kept(base, kActorSlot) ? op : 0;
+  } else if (PlayerActor(base, left, "Minion - Player 1")) {
+    g_third_asked_at = Kept(base, kActorSlot) && ObjectAt(ctx, base, right) == Kept(base, kActorSlot) ? op : 0;
+  }
 }
 
 // ---- 2., 5. and 6. The scripts' "set reference" ------------------------------------------------------------------------
@@ -493,12 +577,25 @@ bool ExitFindsPlayer(uint8_t* base, uint32_t op) {
   return a && b && Named(base, a + 0x1C, "input loaded data") && Named(base, b + 0x1C, "owner");
 }
 
-// What a path to a reference points to. Asked right after the op that set it: the resolver writes only what every op sets
-// anew for itself.
-uint32_t ObjectAt(PPCContext& ctx, uint8_t* base, uint32_t path) {
-  if (!Scratch(base)) return 0;
-  SetWord(base, g_scratch, 0);
-  return Call(sub_821DFB08, ctx, base, g_scratch, path) ? Word(base, kResolvedObject) : 0;
+// Whether a path is just the accessor "second controller".
+bool IsSecondController(uint8_t* base, uint32_t path) {
+  const uint32_t accessor = Count(base, path) == 1 ? Item(base, path, 0) : 0;
+  return accessor && Word(base, accessor + 0x14) == kSecondControllerGetter;
+}
+
+// The "set reference" op, with player 3's controller as the second one while it runs. False when his has no index of the
+// game's four: then it ran as it is.
+bool WithThirdController(PPCContext& ctx, uint8_t* base) {
+  const uint32_t index = Object(g_third_controller) ? Word(base, g_third_controller + kControllerIndex) : 4;
+  if (index > 3) {
+    __imp__sub_821D8408(ctx, base);
+    return false;
+  }
+  const uint32_t second = Word(base, kSecondController);
+  SetWord(base, kSecondController, index);
+  __imp__sub_821D8408(ctx, base);
+  SetWord(base, kSecondController, second);
+  return true;
 }
 
 // The op, with player 3's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
@@ -517,14 +614,35 @@ REX_HOOK_RAW(sub_821D8408) {
   if (!On() || !g_players || (!g_third_controller && !Kept(base, kObjectSlot))) return __imp__sub_821D8408(ctx, base);
   const uint32_t op = ctx.r3.u32, target = Word(base, op + 0x1C), source = Word(base, op + 0x20);
 
-  if (ExitFindsPlayer(base, op)) {
+  // 9. Whose place is looked for next: "Portal - Exit Object", "Portal - Respawn Player" and "Game - Init Minions in Level"
+  // set "joined scr" to the player's entry (ops 14, 8 and 141), "Portal - Enter Object" sets the entry's "loaded data" to the
+  // object that enters (op 74).
+  if (PathIs(base, target, "joined scr")) {
+    const bool exits = ExitFindsPlayer(base, op);
     __imp__sub_821D8408(ctx, base);
     const uint32_t third = Item(base, g_players, 2);
-    g_third_exits = third && ObjectAt(ctx, base, target) == third;
+    g_third_is_placed = third && ObjectAt(ctx, base, target) == third;
+    if (!exits) return;
+    g_third_exits = g_third_is_placed;
     if (g_third_exits) {
       if (!g_third_controller) g_third_controller = g_third_pad;  // for the check of "player" that follows, until the next loop
       REXLOG_INFO("Extra players: player 3 leaves the field, actor {:08X}", Kept(base, kActorSlot));
     }
+    return;
+  }
+  if (PathIs(base, source, "input loaded data")) {
+    __imp__sub_821D8408(ctx, base);
+    g_third_is_placed = Kept(base, kObjectSlot) && ObjectAt(ctx, base, source) == Kept(base, kObjectSlot);
+    return;
+  }
+
+  // 8. The "else" right behind "is this actor player 1's?" (sub_821D7948 above; 0xB0 and 0x70 behind it in the two scripts)
+  // takes the second controller. Scripts that ask the same for other reasons have no such op there.
+  if (g_third_asked_at && op - g_third_asked_at < 0x100 && IsSecondController(base, source)) {
+    g_third_asked_at = 0;
+    const bool done = WithThirdController(ctx, base);
+    REXLOG_INFO("Extra players: player 3's Skylander {} controller {:08X}", done ? "listens to" : "did not get",
+                g_third_controller);
     return;
   }
 
@@ -534,16 +652,9 @@ REX_HOOK_RAW(sub_821D8408) {
     if (const uint32_t second = SecondActor(base, source)) return WithThirdActor(ctx, base, second);
     if (PathIs(base, target, "controller scr")) {
       g_third_exits = false;
-      const uint32_t accessor = Count(base, source) == 1 ? Item(base, source, 0) : 0;
-      const uint32_t index = Object(g_third_controller) ? Word(base, g_third_controller + kControllerIndex) : 4;
-      if (!accessor || Word(base, accessor + 0x14) != kSecondControllerGetter || index > 3) {
+      if (!IsSecondController(base, source) || !WithThirdController(ctx, base)) {
         REXLOG_WARN("Extra players: player 3's controller {:08X} was not handed on", g_third_controller);
-        return __imp__sub_821D8408(ctx, base);
       }
-      const uint32_t second = Word(base, kSecondController);
-      SetWord(base, kSecondController, index);
-      __imp__sub_821D8408(ctx, base);
-      SetWord(base, kSecondController, second);
       return;
     }
   }
