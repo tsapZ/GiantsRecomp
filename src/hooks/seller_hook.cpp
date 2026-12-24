@@ -38,8 +38,10 @@
 #include <rex/logging.h>
 #include <rex/memory/utils.h>
 
+#include "game/toy_portraits.h"
 #include "hooks/script_objects.h"
 #include "portal_rex/run_seller.h"
+#include "portal_rex/run_shop.h"
 
 REXCVAR_DECLARE(bool, run_seller);  // the library's (portal_rex/run_rules.cpp)
 
@@ -180,10 +182,9 @@ bool PathIs(uint8_t* base, uint32_t op, const std::array<const char*, N>& names)
   return fits;
 }
 
-// The shop page will open here; until there is one, the shop is free again at once.
 void TalkedTo(uint32_t player) {
   const auto answer = skylanders::run::SellerTalkedTo(player);
-  if (answer.open) skylanders::run::SellerClosed(player, answer.visit);
+  if (answer.open) skylanders::run::OpenShopPage(player, answer.visit);
 }
 
 // The seller's script asks whether his button was pressed (`op`).
@@ -242,7 +243,10 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   sight.there = g_copy && g_seen;
   sight.may_open = idle;  // the press itself only gets through without another talk and without a menu
   sight.players = (first ? 1u : 0u) | (Skylander(base, 1) ? 2u : 0u);
-  if (skylanders::run::SellerFrame(sight).make && sight.calm) MakeSeller(ctx, base, model, first);
+  if (skylanders::run::SellerFrame(sight).make && sight.calm) {
+    LoadSoulGemPictures();  // for the shop page, before anybody can open it
+    MakeSeller(ctx, base, model, first);
+  }
 }
 
 bool SellerActor(uint8_t* base, uint32_t actor) {
