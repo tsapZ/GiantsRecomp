@@ -39,6 +39,7 @@
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "hooks/seller_hook.h"
 #include "portal_rex/soul_gems.h"
 
 namespace {
@@ -136,6 +137,7 @@ REX_HOOK_RAW(sub_821E93F8) {
   if (idle && !was_idle) idle_since = now;
   was_idle = idle;
   const std::string level = skylanders::dev::ArchiveLevel();
+  bool player_there = false;
   if (!level.empty()) {
     if (level != seen_level) {
       seen_level = level;
@@ -166,6 +168,7 @@ REX_HOOK_RAW(sub_821E93F8) {
                            now - level_since >= std::chrono::seconds(30);
       player = settled && idle && now - idle_since >= std::chrono::seconds(2) && level != "Title";
     }
+    player_there = player;
     skylanders::dev::ReportPlace(level, player, place[0], place[1], place[2]);
     if (moved && player && now - jumped_at >= std::chrono::seconds(10) &&
         now - moved_logged >= std::chrono::seconds(10)) {
@@ -182,5 +185,7 @@ REX_HOOK_RAW(sub_821E93F8) {
       std::memcpy(told, place, sizeof(told));
     }
   }
+  // The shop character in the hub (seller_hook.cpp).
+  giantsrecomp::SellerFrame(ctx, base, level, player_there);
   __imp__sub_821E93F8(ctx, base);
 }

@@ -1,0 +1,289 @@
+// A shop character in the hub, first step (run_seller, off by default): a second Auric beside the hub's own one, with the
+// game's own button over the head. A press on it ends up in TalkedTo below, not in Auric's shop. When he is made and who has
+// the shop is the library's (portal_rex/run_seller.h); here is only what Giants does for it. There is no shop page yet:
+// TalkedTo gives the shop back at once. Read in the recompiled code and in two memory snapshots (2026-12-24), not run yet.
+//
+// How the game makes a character:
+//
+// - Everybody in a level is an actor (vtable 820D83B0): +0x08 the name (bit 0 a tag), +0x24 the place it is to be put to and
+//   +0x3C the place now, both {x, y up, z, ?, turn in degrees, ?}, +0x54 the state (0 and 1 play, 3 and 4 gone, 5 a template
+//   that only gets copied), +0x5C the actor it was copied from, +0x9C the scene it belongs to: the update skips actors of a
+//   scene below the one that plays (sub_821E93F8).
+// - The scripts' spawn (sub_821CCA60) is sub_821CA8B8(actor, place, turn): a new actor with the old one's name, model and
+//   script, at the place, playing. The turn is an expression, whose value function is at +0x14; one that answers 0 leaves the
+//   old actor's turn. Copies of actors that play are usual (in the snapshot four "Dummy_Inviso" come from one in state 1).
+//
+// The button and the press: Auric's script (Auric.ai) makes a "Dialogue Data" for himself and asks in every frame
+// `check status.activated > 0`. The game's own loop over all of these (Dialogue_UI.ai) shows the button of the nearest one,
+// and on a press - no other talk, no menu, nobody dying - it sets that one's `status data.activated` to 1 and its `status
+// data.activator` to the presser's Skylander. The copy runs the same script, so it gets its own data and button. Two hooks:
+//
+// - SellerReference sees each `dialogue scratch.status data.activator` being set: the structure it is in, and by whom.
+// - sub_821E2438, the scripts' check of a value, is not asked for `status.activated` while the copy's own script runs: the
+//   answer is always no (the op skips the next +0x1A ops, as the game's does), so the script never gets to Auric's shop.
+//   When the structure is the one that was pressed last, that was the press. Auric's own check is untouched.
+//
+// `activated` stays 1 until everybody has left the button's range, which only the script would read; the loop shows the
+// button again a second after a press either way. Nothing of the game's is written but the new actor's turn and scene.
+
+#include "hooks/seller_hook.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <unordered_map>
+
+#include <rex/cvar.h>
+#include <rex/hook.h>
+#include <rex/logging.h>
+#include <rex/memory/utils.h>
+
+#include "hooks/script_objects.h"
+#include "portal_rex/run_seller.h"
+
+REXCVAR_DECLARE(bool, run_seller);  // the library's (portal_rex/run_rules.cpp)
+
+extern "C" void __imp__sub_821E2438(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_821CA8B8(PPCContext& __restrict ctx, uint8_t* base);  // copy(actor, place, turn) -> the new actor
+extern "C" void sub_821DFCE8(PPCContext& __restrict ctx, uint8_t* base);  // resolve(out, path, items left out, 0)
+
+namespace giantsrecomp {
+namespace {
+
+using script::NameIs;
+using script::Readable;
+using script::StackItem;
+
+constexpr uint32_t kActor = 0x820D83B0;           // the actors' vtable
+constexpr uint32_t kActorReference = 0x820DF7C0;  // the vtable of a script's reference to an actor, its target at +0x1C
+constexpr uint32_t kName = 0x08, kPutPlace = 0x24, kPlace = 0x3C, kState = 0x54, kScene = 0x9C, kActorSize = 0xA0;
+constexpr uint32_t kTurn = 0x10;           // of a place
+constexpr uint32_t kGone = 3;              // from this state on
+constexpr uint32_t kNoValue = 0x82305CB0;  // the game's own `li r3,0; blr`
+
+// The scripts' references "Minion - Player 1" and "- Player 2", the Skylanders on the field: in the data that is loaded once
+// at the start, at the same address in both snapshots. Only used while they are what they should be (Skylander). Read only.
+constexpr std::array<uint32_t, 2> kSkylander = {0xB81CC660, 0xB81CC738};
+constexpr std::array<const char*, 2> kSkylanderName = {"Minion - Player 1", "Minion - Player 2"};
+
+// How many ops the running script skips (sub_821E2438 and all the others add to it).
+constexpr uint32_t kSkipOps = 0x82671E24;
+// Where the last resolved path ended up (sub_821E1168 reads it for a path it can't take the result of).
+constexpr uint32_t kResolved = 0x826718C0;
+
+// From Auric towards the player and to the side, so that he doesn't stand in front of the real one's counter.
+constexpr float kTowards = 3.0f, kAside = 4.0f;
+
+uint32_t g_model = 0;    // the hub's Auric, as seen in the last frame's update
+uint32_t g_copy = 0;     // the seller
+uint32_t g_name = 0;     // his name's address, to tell him from another actor in the same memory later
+bool g_watch = false;    // in the hub, with the setting on or the seller there
+bool g_seen = false;     // his update has run
+bool g_running = false;  // it runs now
+uint32_t g_pressed_in = 0, g_pressed_by = 0;  // the last press: the status structure and the Skylander
+
+uint32_t Load(uint8_t* base, uint32_t at) { return rex::memory::load_and_swap<uint32_t>(base + at); }
+void Store(uint8_t* base, uint32_t at, uint32_t v) { rex::memory::store_and_swap<uint32_t>(base + at, v); }
+float LoadFloat(uint8_t* base, uint32_t at) { return rex::memory::load_and_swap<float>(base + at); }
+void StoreFloat(uint8_t* base, uint32_t at, float v) { rex::memory::store_and_swap<float>(base + at, v); }
+
+// An actor that plays.
+bool Plays(uint8_t* base, uint32_t actor) {
+  return Readable(base, actor, kActorSize) && Load(base, actor) == kActor && Load(base, actor + kState) < kGone;
+}
+
+// A player's Skylander on the field, 0 for none.
+uint32_t Skylander(uint8_t* base, size_t player) {
+  const uint32_t reference = kSkylander[player];
+  if (!Readable(base, reference, 0x20) || Load(base, reference) != kActorReference ||
+      !NameIs(base, reference + kName, kSkylanderName[player])) {
+    return 0;
+  }
+  const uint32_t actor = Load(base, reference + 0x1C);
+  return actor && Plays(base, actor) ? actor : 0;
+}
+
+// Calls into the game from a hook, on a frame below the caller's; every register and the floating-point mode are as before
+// afterwards.
+class GuestCall {
+ public:
+  GuestCall(PPCContext& ctx) : ctx_(ctx), saved_(ctx) { ctx_.r1.u64 = saved_.r1.u64 - 512; }
+  ~GuestCall() {
+    ctx_ = saved_;
+    ctx_.fpscr.restoreGuestBits(saved_.fpscr.csr);
+  }
+  GuestCall(const GuestCall&) = delete;
+  GuestCall& operator=(const GuestCall&) = delete;
+  uint32_t scratch() const { return saved_.r1.u32 - 256; }  // 256 bytes
+
+ private:
+  PPCContext& ctx_;
+  PPCContext saved_;
+};
+
+void MakeSeller(PPCContext& ctx, uint8_t* base, uint32_t model, uint32_t skylander) {
+  const float x = LoadFloat(base, model + kPlace), y = LoadFloat(base, model + kPlace + 4),
+              z = LoadFloat(base, model + kPlace + 8), turn = LoadFloat(base, model + kPlace + kTurn);
+  float dx = LoadFloat(base, skylander + kPlace) - x, dz = LoadFloat(base, skylander + kPlace + 8) - z;
+  const float far = std::sqrt(dx * dx + dz * dz);
+  if (!(far > 0.01f)) {
+    dx = 1, dz = 0;
+  } else {
+    dx /= far, dz /= far;
+  }
+  const float towards = std::min(kTowards, far / 2);
+  const float at[3] = {x + dx * towards - dz * kAside, y, z + dz * towards + dx * kAside};
+  uint32_t made;
+  {
+    GuestCall call(ctx);
+    const uint32_t place = call.scratch(), facing = place + 0x20;
+    for (uint32_t k = 0; k < 3; ++k) StoreFloat(base, place + 4 * k, at[k]);
+    for (uint32_t k = 0; k < 0x20; k += 4) Store(base, facing + k, 0);
+    Store(base, facing + 0x14, kNoValue);
+    ctx.r3.u64 = model;
+    ctx.r4.u64 = place;
+    ctx.r5.u64 = facing;
+    sub_821CA8B8(ctx, base);
+    made = ctx.r3.u32;
+  }
+  if (!made || !Plays(base, made)) {
+    REXLOG_WARN("Seller: the game made no copy of Auric");
+    return;
+  }
+  for (const uint32_t which : {kPutPlace, kPlace}) StoreFloat(base, made + which + kTurn, turn);
+  Store(base, made + kScene, Load(base, model + kScene));
+  g_copy = made;
+  g_name = Load(base, made + kName);
+  g_seen = false;
+  REXLOG_INFO("Seller: placed at {:.2f} {:.2f} {:.2f} (Auric at {:.2f} {:.2f} {:.2f}, turn {:.0f})", at[0], at[1], at[2], x, y,
+              z, turn);
+}
+
+// Whether the op's path at `path_field` has exactly these names. The answer is kept per op, with its path's pointer to tell
+// another level's op at the same address from it (reading the names in every frame is too slow, health_hook.cpp).
+template <size_t N>
+bool PathIs(uint8_t* base, uint32_t op, const std::array<const char*, N>& names) {
+  struct Seen {
+    uint32_t path;
+    bool fits;
+  };
+  static std::unordered_map<uint32_t, Seen> seen;  // one per number of names, and there is one path of each
+  const uint32_t field = op + 0x1C, path = Load(base, field);
+  if (const auto it = seen.find(op); it != seen.end() && it->second.path == path) return it->second.fits;
+  bool fits = path && Readable(base, path, 0x18) && Load(base, path + 8) == N;
+  for (size_t k = 0; fits && k < N; ++k) {
+    const uint32_t item = StackItem(base, field, int(k));
+    fits = item && NameIs(base, item + 0x1C, names[k]);
+  }
+  if (seen.size() > 65536) seen.clear();
+  seen[op] = {path, fits};
+  return fits;
+}
+
+// The shop page will open here; until there is one, the shop is free again at once.
+void TalkedTo(uint32_t player) {
+  const auto answer = skylanders::run::SellerTalkedTo(player);
+  if (answer.open) skylanders::run::SellerClosed(player, answer.visit);
+}
+
+// The seller's script asks whether his button was pressed (`op`).
+void Asked(PPCContext& ctx, uint8_t* base, uint32_t op) {
+  if (!g_pressed_in) return;
+  uint32_t status = 0, resolved = 0;
+  {
+    // The path without its last item, as the scripts' set-value op resolves it: the status structure.
+    GuestCall call(ctx);
+    const uint32_t out = call.scratch();
+    Store(base, out, 0);
+    ctx.r3.u64 = out;
+    ctx.r4.u64 = Load(base, op + 0x1C);
+    ctx.r5.u64 = 1;
+    ctx.r6.u64 = 0;
+    sub_821DFCE8(ctx, base);
+    if (ctx.r3.u32) status = Load(base, out), resolved = Load(base, kResolved);
+  }
+  const uint32_t pressed_in = g_pressed_in, by = g_pressed_by;
+  g_pressed_in = 0;
+  if (pressed_in != status && pressed_in != resolved) {
+    REXLOG_INFO("Seller: a press on another character ({:08X}, the seller's is {:08X})", pressed_in, status);
+    return;
+  }
+  for (uint32_t player = 0; player < kSkylander.size(); ++player) {
+    if (by && by == Skylander(base, player)) {
+      TalkedTo(player);
+      return;
+    }
+  }
+  REXLOG_WARN("Seller: talked to by {:08X}, which is no player's Skylander", by);
+}
+
+}  // namespace
+
+void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool settled) {
+  const uint32_t model = g_model;
+  g_model = 0;
+  if (!level.starts_with("Level_Hub_")) {
+    g_watch = false;
+    g_copy = g_pressed_in = 0;
+    skylanders::run::SellerFrame({});
+    return;
+  }
+  if (g_copy && (!Plays(base, g_copy) || Load(base, g_copy + kName) != g_name)) {
+    REXLOG_INFO("Seller: the game took the character away");
+    g_copy = 0;
+  }
+  g_watch = g_copy || REXCVAR_GET(run_seller);
+  if (!g_watch) return;
+  skylanders::run::SellerSight sight;
+  const uint32_t first = Skylander(base, 0);
+  sight.in_hub = true;
+  sight.calm = settled && first && model && Plays(base, model);
+  sight.there = g_copy && g_seen;
+  sight.may_open = settled;  // the press itself only gets through without another talk and without a menu
+  sight.players = (first ? 1u : 0u) | (Skylander(base, 1) ? 2u : 0u);
+  if (skylanders::run::SellerFrame(sight).make && sight.calm) MakeSeller(ctx, base, model, first);
+}
+
+bool SellerActor(uint8_t* base, uint32_t actor) {
+  if (!g_watch || !actor) return false;
+  if (actor == g_copy) {
+    g_seen = g_running = true;
+    return true;
+  }
+  if (g_copy || g_model || Load(base, actor) != kActor || Load(base, actor + kState) >= kGone) return false;
+  // "Auric(Template)" for one the hub's scripts made, "Auric_store" and "Auric- Store" where the level holds him.
+  const uint32_t name = Load(base, actor + kName);
+  for (const char* auric : {"Auric(Template)", "Auric_store", "Auric- Store", "Auric"}) {
+    // The first letters without asking whether they are readable: the actor plays, and there are hundreds of them.
+    if (!name || rex::memory::load_and_swap<uint32_t>(base + (name & ~1u)) != 0x41757269u) break;  // "Auri"
+    if (NameIs(base, actor + kName, auric)) {
+      g_model = actor;
+      break;
+    }
+  }
+  return false;
+}
+
+void SellerActorDone() { g_running = false; }
+
+void SellerReference(uint8_t* base, uint32_t where, uint32_t source, uint32_t op) {
+  static constexpr std::array<const char*, 3> kActivator = {"dialogue scratch", "status data", "activator"};
+  if (!g_copy || !source || !PathIs(base, op, kActivator)) return;
+  g_pressed_in = where;
+  g_pressed_by = source;
+}
+
+}  // namespace giantsrecomp
+
+// The scripts' check of a value (r3 the op: +0x1C the path, +0x20 the comparison, 4 is >, +0x1A how many ops a no skips).
+REX_HOOK_RAW(sub_821E2438) {
+  using namespace giantsrecomp;
+  static constexpr std::array<const char*, 2> kActivated = {"status", "activated"};
+  const uint32_t op = ctx.r3.u32;
+  if (!g_running || Load(base, op + 0x20) != 4 || !PathIs(base, op, kActivated)) {
+    __imp__sub_821E2438(ctx, base);
+    return;
+  }
+  Asked(ctx, base, op);
+  Store(base, kSkipOps, Load(base, kSkipOps) + rex::memory::load_and_swap<uint16_t>(base + op + 0x1A));
+}

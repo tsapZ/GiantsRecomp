@@ -128,7 +128,8 @@ registers = ["r30", "f11"]
 # scratch.hp -> joined scratch.creature info.hp" (a Skylander joining) the source is the player's hp
 # variable. sub_821E42D8 is called by the set-value op's execute (sub_821E1168) with r3 = the
 # expression and r4 = its target variable: for "Combat - Hurt Creature" the hurt creature's hp. Found
-# 2026-11-02 (runs\health\giants_v5_long). Both hooks only read.
+# 2026-11-02 (runs\health\giants_v5_long). Both hooks only read. The first one also tells the shop
+# character in the hub who pressed a button (src/hooks/seller_hook.cpp, run_seller, off by default).
 [[midasm_hook]]
 address = 0x821D84B4
 name = "ScriptSetReferenceHook"

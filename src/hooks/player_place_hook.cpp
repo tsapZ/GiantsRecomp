@@ -22,6 +22,7 @@
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 
+#include "hooks/seller_hook.h"
 #include "portal_rex/player_places.h"
 
 // ultrawide_hook.cpp: the FOV and the aspect of a window wider than 16:9.
@@ -90,5 +91,8 @@ REX_HOOK_RAW(sub_821C7558) {
                                   LoadFloat(base, object + kPlace + 4) + kOverHead, LoadFloat(base, object + kPlace + 8));
     }
   }
+  // The shop character in the hub (seller_hook.cpp): his script runs in this call.
+  const bool seller = giantsrecomp::SellerActor(base, object);
   __imp__sub_821C7558(ctx, base);
+  if (seller) giantsrecomp::SellerActorDone();
 }
