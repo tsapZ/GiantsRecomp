@@ -1,12 +1,13 @@
-// A third player, first step (experimental, off by default: extra_players). Giants keeps its players in a script list, not
+// A third player, second step (experimental, off by default: extra_players). Giants keeps its players in a script list, not
 // in tables two wide as Spyro's Adventure does, and most of its scripts walk that list. So the list gets a third entry and
 // the game's own scripts do the rest: a third pad's A joins, and the third Skylander is spawned by "Portal - Enter Object".
 //
-// What works like that, and what does not yet: player 3 has an entry and a pad of his own, but no figure of his own. The
-// game keeps two characters loaded (the count at 0x820C4970), so he plays a copy of player 1's. Known gaps: his health
-// panel lies over player 1's, the camera and the leash follow players 1 and 2 only, he cannot leave, and player 1's figure
-// must not be swapped while he plays (his copy is made from what that figure loaded). His Skylander gets no targeting set
-// either ("Activate/Deactivate Minion" hands those out for the first and second controller only). Not run yet.
+// What should work like that, and what does not yet: player 3 has an entry and a pad of his own, but no figure of his own.
+// The game keeps two characters loaded (the count at 0x820C4970), so he plays a copy of player 1's. He comes along into the
+// next level. Known gaps: his health panel lies over player 1's, the camera and the leash follow players 1 and 2 only,
+// nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
+// swapped while he plays (his copy is made from what that figure loaded). His Skylander gets no targeting set either
+// ("Activate/Deactivate Minion" hands those out for the first and second controller only). Not run yet.
 //
 // How the scripts work here (Alchemy script objects; read 2026-12-24 in the recompiled code and Level_214 snapshots):
 //  - An op has its left side's path at +0x1C and its right side at +0x20 or +0x24. A path or list has its count at +8 and
@@ -20,12 +21,21 @@
 //     player data scratch to player data"). At that op the list is found; one with exactly the game's two entries grows to
 //     three with the game's own count setter, and the loop runs three times. The game then offers the third entry the join
 //     it offers player 2: any pad that belongs to nobody, its A button.
-//  2. "Player 2" is written as "the last entry" in the leash, camera and XP scripts: last answers the second entry.
-//     Only while player 3's own Skylander is made does it mean the third, told by the controller handed to the macro.
+//  2. "Player 2" is written as "the last entry" in the leash, camera and XP scripts: last answers the second entry, in the
+//     players' list and in the copies of it that some scripts make. Only while player 3's own Skylander is made does it mean
+//     the third, told by the controller handed to the macro.
 //  3. The portal's own scripts count players against figures and know two: they see two playing entries.
 //  4. The copy: the portal looks for loaded objects that wait to enter. There, player 1's is copied into one more entry
-//     that belongs to player 3; once he is on the field the entry is taken out of the list again, as "Portal - Exit Object"
-//     takes every owner but player 1 for player 2 and would remove the wrong Skylander.
+//     that belongs to player 3; once he is on the field the entry is taken out of the list again: the portal's scripts know
+//     three things on a portal and would count a fourth.
+//  5. His actor. The scripts keep the players' actors in two named references, "Minion - Player 1" and "Minion - Player 2",
+//     and "Activate/Deactivate Minion" takes its player's old one off the field before it makes a new one. It knows player 1
+//     and "else": for player 3 it would take player 2's Skylander. He gets a third value of that kind, here.
+//  6. Leaving the field. "Portal - Exit Object" finds the entry by the object's owner (right for player 3), but takes actor
+//     and controller of every owner but the first from player 2. For player 3 it gets his.
+//  7. The level change. "Portal - Clean Up on Level Transition" lets every loaded object leave, "Game - Init Minions in
+//     Level" lets every player with loaded data enter again. Player 3's object is not in that list (4.), would keep its
+//     "entered" and so never enter: the clean-up's walk over the list sees it as a fourth.
 //
 // All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
 
@@ -56,6 +66,10 @@ extern "C" void __imp__sub_821E2720(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821D7948(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821D8408(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821E1208(PPCContext& __restrict ctx, uint8_t* base);
+// Execute of "decrease" (820E1358 slot 27), the twin of sub_821E1208, and of "for each" (820DF408 slot 27): that one has its
+// path at +0x20 and copies the list into one of its own (+0x2C, with a reference to each item) before the first turn.
+extern "C" void __imp__sub_821E1348(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_821D5468(PPCContext& __restrict ctx, uint8_t* base);
 // The path resolver (out, path, items left off at the end, 0): every op calls it for its own paths; returns 0 when a part
 // of the path is missing, else the object is at *out. The "change membership" op gets its list with exactly this call.
 extern "C" void sub_821DFB08(PPCContext& __restrict ctx, uint8_t* base);
@@ -75,10 +89,18 @@ constexpr uint32_t kStruct = 0x820E1038, kNumber = 0x820DF500, kReference = 0x82
 constexpr uint32_t kList = 0x820DF480;        // ScriptSetList
 constexpr uint32_t kSetReference = 0x820DF988;
 constexpr uint32_t kFindVariable = 0x820DFB68;  // its name at +0x24
-constexpr uint32_t kLoopValue = 0x820E1538;
-constexpr uint32_t kLoopValueSize = 0x28;  // the class' registered size (sub_821B1B70)
+constexpr uint32_t kFoundVariable = 0x38;       // in a find variable: what it found (its getter sub_821D6688: lwz r10,56(r3))
+constexpr uint32_t kExpression = 0x820DD808;    // its left side's path at +8
+constexpr uint32_t kLoopValueSize = 0x28;       // the class' registered size (sub_821B1B70)
 // Where "check reference" leaves the object its left side was (its class' static _cachedObj; stw r10,7944 in sub_821D7948).
 constexpr uint32_t kCheckedObject = 0x82671F08;
+// Where the path resolver leaves the object that a reference at the path's end points to: sub_821D7948 reads it right after
+// that call (lwz r10,6336) and keeps it in kCheckedObject.
+constexpr uint32_t kResolvedObject = 0x826718C0;
+// "Second controller" is an accessor whose getter (sub_821D2300) reads a static index into the game's list of controllers
+// (lwz r11,4 behind 0x82656544; -1 = none). A controller has its own index at +0x134: the accessor's setter sub_821D2350
+// stores that very word there, and in the Level_214 snapshot the four controllers have 0 to 3.
+constexpr uint32_t kSecondControllerGetter = 0x821D2300, kSecondController = 0x82656548, kControllerIndex = 0x134;
 
 // Read once: switched in a running game, a third entry would stay behind without the hooks that look after it.
 bool On() {
@@ -87,13 +109,16 @@ bool On() {
 }
 
 uint32_t g_players = 0;           // the players' list with three entries, as seen by the last loop; 0 = none
-uint32_t g_loop = 0;              // the players' loop that ran last
 uint32_t g_third_controller = 0;  // player 3's controller object while he plays, else 0
+uint32_t g_third_pad = 0;         // the last one he had: "Unjoin" clears "playing" before his Skylander is taken off
 bool g_third_enters = false;      // the macro that runs was handed player 3's controller
+bool g_third_exits = false;       // "Portal - Exit Object" runs for player 3's object
 bool g_last_is_third = false;     // for the one op that runs now
 uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
 uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
-uint32_t g_scratch = 0;           // 16 guest bytes to hand values over in
+uint32_t g_scratch = 0;           // 32 guest bytes: values to hand over, then the two counted pointers below
+constexpr uint32_t kActorSlot = 16;   // "Minion - Player 3": his actor from its spawn until it is taken off the field
+constexpr uint32_t kObjectSlot = 20;  // his loaded object, also when "Unjoin" has cleared the entry's "loaded data"
 
 uint32_t Word(uint8_t* base, uint32_t address) { return rex::memory::load_and_swap<uint32_t>(base + address); }
 void SetWord(uint8_t* base, uint32_t address, uint32_t value) { rex::memory::store_and_swap<uint32_t>(base + address, value); }
@@ -191,14 +216,18 @@ uint32_t Call(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t r
   return result;
 }
 
-uint32_t Scratch() {
-  if (!g_scratch) g_scratch = rex::system::kernel_state()->memory()->SystemHeapAlloc(16);
+uint32_t Scratch(uint8_t* base) {
+  if (!g_scratch) {
+    g_scratch = rex::system::kernel_state()->memory()->SystemHeapAlloc(32);
+    // The counted assign releases what was there before: the slots have to start empty.
+    for (uint32_t i = 0; g_scratch && i < 32; i += 4) SetWord(base, g_scratch + i, 0);
+  }
   return g_scratch;
 }
 
 // The list a path leads to, `left_off` items before its end, or 0.
 uint32_t ListAt(PPCContext& ctx, uint8_t* base, uint32_t path, uint32_t left_off) {
-  if (!Object(path) || !Scratch()) return 0;
+  if (!Object(path) || !Scratch(base)) return 0;
   SetWord(base, g_scratch, 0);
   if (!Call(sub_821DFB08, ctx, base, g_scratch, path, left_off)) return 0;
   const uint32_t list = Word(base, g_scratch);
@@ -208,10 +237,30 @@ uint32_t ListAt(PPCContext& ctx, uint8_t* base, uint32_t path, uint32_t left_off
 // Grows a list by one with the game's count setter; the new last item, or 0.
 uint32_t Grow(PPCContext& ctx, uint8_t* base, uint32_t list) {
   const uint32_t count = Count(base, list);
-  if (!Scratch()) return 0;
+  if (!Scratch(base)) return 0;
   SetWord(base, g_scratch, count + 1);
   Call(sub_821D4580, ctx, base, list, g_scratch);
   return Count(base, list) == count + 1 ? Item(base, list, count) : 0;
+}
+
+// Player 3's actor and loaded object (kActorSlot, kObjectSlot), kept with the game's own counted assign: neither can be freed
+// while it stands here, as with the game's references.
+uint32_t Kept(uint8_t* base, uint32_t slot) { return g_scratch ? Word(base, g_scratch + slot) : 0; }
+void Keep(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t object) {
+  if (Scratch(base)) Call(sub_82187250, ctx, base, g_scratch + slot, object);
+}
+
+// The named actor reference "Minion - Player 2" when that is the whole path, or 0. A global's name is at +8.
+uint32_t SecondActor(uint8_t* base, uint32_t path) {
+  const uint32_t item = Count(base, path) == 1 ? Item(base, path, 0) : 0;
+  return Is(base, item, kActorReference) && Named(base, item + 8, "Minion - Player 2") ? item : 0;
+}
+
+// Whether the path is "portal control data.<list>": the first is a global reference of that name to the portal's struct.
+bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
+  if (Count(base, path) != 2) return false;
+  const uint32_t a = Item(base, path, 0), b = Item(base, path, 1);
+  return Is(base, a, kReference) && b && Named(base, b + 0x1C, list) && Named(base, a + 8, "portal control data");
 }
 
 // ---- 1. The third entry -----------------------------------------------------------------------------------------------
@@ -323,6 +372,7 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
     return;
   }
   g_copy = copy;
+  Keep(ctx, base, kObjectSlot, copy);
   REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of player 1's loaded object {:08X}", copy, source);
 }
 
@@ -332,13 +382,13 @@ REX_HOOK_RAW(sub_821E2530) {
   uint32_t next = 0;
   const uint32_t op = ctx.r3.u32;
   if (!On() || !PlayersLoop(base, op, next)) return __imp__sub_821E2530(ctx, base);
-  g_loop = op;
-  g_third_enters = false;
+  g_third_enters = g_third_exits = false;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
   g_players = ThirdEntry(ctx, base, list) ? list : 0;
   const uint32_t third = Item(base, g_players, 2);
   g_third_controller = Number(base, third, "playing") == 1 ? Target(base, third, "controller") : 0;
+  if (g_third_controller) g_third_pad = g_third_controller;
   static bool told = false;
   if (g_players) {
     LogPlayers(base);
@@ -350,24 +400,66 @@ REX_HOOK_RAW(sub_821E2530) {
   if (g_players && Word(base, op + 0x24) == 2) SetWord(base, op + 0x24, 3);
 }
 
-// "players playing" counts to 2 in the scripts' tests for co-op (== 2): it stays there when the third one joins, which
-// happens in the loop's third turn ("Portal - Join/Unjoin Player" finds the number by its name and increases it).
-REX_HOOK_RAW(sub_821E1208) {
-  if (On() && g_players && Is(base, g_loop, kLoopValue) && Word(base, g_loop + 0x1C) == 2 && Word(base, g_loop + 0x24) == 3) {
-    const uint32_t path = Word(base, ctx.r3.u32 + 0x1C);
-    const uint32_t item = Count(base, path) == 1 ? Item(base, path, 0) : 0;
-    if (Is(base, item, kFindVariable) && Named(base, item + 0x24, "players playing")) return;
+// "players playing" is asked for exactly 2 by the scripts' tests for co-op: it stays the count of players 1 and 2. "Portal -
+// Join/Unjoin Player" finds the number by its name, and changes it right after it wrote the entry's "playing" (its ops 25 to
+// 27 and 49 to 83). So when the number already says what those two entries say, the change was for player 3 and is left out.
+// Neither op has anything to do with the script's flow: both just return.
+namespace {
+
+bool CountedAlready(uint8_t* base, uint32_t op) {
+  if (!g_players || Count(base, g_players) != 3) return false;
+  const uint32_t path = Word(base, op + 0x1C);
+  const uint32_t item = Count(base, path) == 1 ? Item(base, path, 0) : 0;
+  if (!Is(base, item, kFindVariable) || !Named(base, item + 0x24, "players playing")) return false;
+  const uint32_t number = Word(base, item + kFoundVariable);
+  if (!Is(base, number, kNumber)) {
+    REXLOG_WARN("Extra players: 'players playing' leads to {:08X}, which is no number", number);
+    return false;
   }
+  const int32_t value = int32_t(Word(base, number + 0x20));
+  const int32_t first = Number(base, Item(base, g_players, 0), "playing");
+  const int32_t second = Number(base, Item(base, g_players, 1), "playing");
+  const bool counted = value == first + second;
+  REXLOG_INFO("Extra players: 'players playing' is {}, players 1 and 2 play {} and {}: {}", value, first, second,
+              counted ? "left as it is" : "the game changes it");
+  return counted;
+}
+
+}  // namespace
+
+REX_HOOK_RAW(sub_821E1208) {
+  if (On() && CountedAlready(base, ctx.r3.u32)) return;
   __imp__sub_821E1208(ctx, base);
+}
+
+REX_HOOK_RAW(sub_821E1348) {
+  if (On() && CountedAlready(base, ctx.r3.u32)) return;
+  __imp__sub_821E1348(ctx, base);
 }
 
 // ---- 2. "Last" is player 2 ----------------------------------------------------------------------------------------------
 
+namespace {
+
+// Whether a list holds just the three entries, in their order: the players' list itself, or a copy. Scripts work on copies
+// as well: "Game - Get Player Joined Data (OLD)" adds the whole list to "return joined data" (its op 22), which "Activate/
+// Deactivate Minion" (ops 191 and 192) and the leash ("New Player Joined Data Set") then ask for the last one. Adding a list
+// to an empty one copies it in order (sub_821D3C78).
+bool AllThree(uint8_t* base, uint32_t list) {
+  if (Count(base, list) != 3) return false;
+  if (list == g_players) return true;
+  for (uint32_t i = 0; i < 3; ++i) {
+    const uint32_t entry = Item(base, g_players, i);
+    if (!entry || Item(base, list, i) != entry) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
 REX_HOOK_RAW(sub_821D4938) {
   const uint32_t list = ctx.r3.u32;
-  if (!On() || !g_players || list != g_players || g_last_is_third || Count(base, list) != 3) {
-    return __imp__sub_821D4938(ctx, base);
-  }
+  if (!On() || !g_players || g_last_is_third || !AllThree(base, list)) return __imp__sub_821D4938(ctx, base);
   // The function reads items[count - 1] and asks that entry for itself; nothing in between looks at the list.
   SetWord(base, list + 8, 2);
   __imp__sub_821D4938(ctx, base);
@@ -384,13 +476,127 @@ REX_HOOK_RAW(sub_821D7948) {
   if (PathIs(base, path, "player")) g_third_enters = Word(base, kCheckedObject) == g_third_controller;
 }
 
-// That macro's two ways to the entry: "joined scratch" is set to it, and "return joined data.<last>.minion" gets the actor.
+// ---- 2., 5. and 6. The scripts' "set reference" ------------------------------------------------------------------------
+
+namespace {
+
+// "Portal - Exit Object" sets "joined scr" to portal control data.player joined data[input loaded data.owner] (its op 14).
+bool ExitFindsPlayer(uint8_t* base, uint32_t op) {
+  if (!PathIs(base, Word(base, op + 0x1C), "joined scr") ||
+      !PortalControlPathIs(base, Word(base, op + 0x20), "player joined data")) {
+    return false;
+  }
+  const uint32_t index = Word(base, op + 0x24);
+  const uint32_t path = Is(base, index, kExpression) ? Word(base, index + 8) : 0;
+  if (Count(base, path) != 2) return false;
+  const uint32_t a = Item(base, path, 0), b = Item(base, path, 1);
+  return a && b && Named(base, a + 0x1C, "input loaded data") && Named(base, b + 0x1C, "owner");
+}
+
+// What a path to a reference points to. Asked right after the op that set it: the resolver writes only what every op sets
+// anew for itself.
+uint32_t ObjectAt(PPCContext& ctx, uint8_t* base, uint32_t path) {
+  if (!Scratch(base)) return 0;
+  SetWord(base, g_scratch, 0);
+  return Call(sub_821DFB08, ctx, base, g_scratch, path) ? Word(base, kResolvedObject) : 0;
+}
+
+// The op, with player 3's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
+// +0x1C and goes on in that object, and the op holds a reference of its own to it: a pointer swapped and put back stays
+// counted right. The place an actor reference keeps next to its pointer is copied from the actor (setter sub_821D73B0).
+void WithThirdActor(PPCContext& ctx, uint8_t* base, uint32_t reference) {
+  const uint32_t second = Word(base, reference + 0x1C);
+  SetWord(base, reference + 0x1C, Kept(base, kActorSlot));
+  __imp__sub_821D8408(ctx, base);
+  SetWord(base, reference + 0x1C, second);
+}
+
+}  // namespace
+
 REX_HOOK_RAW(sub_821D8408) {
-  if (!On() || !g_third_enters) return __imp__sub_821D8408(ctx, base);
-  const uint32_t item = Item(base, Word(base, ctx.r3.u32 + 0x1C), 0);
-  g_last_is_third = item && (Named(base, item + 0x1C, "joined scratch") || Named(base, item + 0x1C, "return joined data"));
+  if (!On() || !g_players || (!g_third_controller && !Kept(base, kObjectSlot))) return __imp__sub_821D8408(ctx, base);
+  const uint32_t op = ctx.r3.u32, target = Word(base, op + 0x1C), source = Word(base, op + 0x20);
+
+  if (ExitFindsPlayer(base, op)) {
+    __imp__sub_821D8408(ctx, base);
+    const uint32_t third = Item(base, g_players, 2);
+    g_third_exits = third && ObjectAt(ctx, base, target) == third;
+    if (g_third_exits) {
+      if (!g_third_controller) g_third_controller = g_third_pad;  // for the check of "player" that follows, until the next loop
+      REXLOG_INFO("Extra players: player 3 leaves the field, actor {:08X}", Kept(base, kActorSlot));
+    }
+    return;
+  }
+
+  if (g_third_exits) {
+    // Its ops 35 and 36: "Actor Scratch G1" gets the actor, "controller scr" the controller, which then goes into
+    // "Activate/Deactivate Minion" as "player".
+    if (const uint32_t second = SecondActor(base, source)) return WithThirdActor(ctx, base, second);
+    if (PathIs(base, target, "controller scr")) {
+      g_third_exits = false;
+      const uint32_t accessor = Count(base, source) == 1 ? Item(base, source, 0) : 0;
+      const uint32_t index = Object(g_third_controller) ? Word(base, g_third_controller + kControllerIndex) : 4;
+      if (!accessor || Word(base, accessor + 0x14) != kSecondControllerGetter || index > 3) {
+        REXLOG_WARN("Extra players: player 3's controller {:08X} was not handed on", g_third_controller);
+        return __imp__sub_821D8408(ctx, base);
+      }
+      const uint32_t second = Word(base, kSecondController);
+      SetWord(base, kSecondController, index);
+      __imp__sub_821D8408(ctx, base);
+      SetWord(base, kSecondController, second);
+      return;
+    }
+  }
+
+  if (!g_third_enters) return __imp__sub_821D8408(ctx, base);
+
+  // "Activate/Deactivate Minion" for player 3. Its ops 36 and 37: "actor scratch" gets the player's old actor, which it then
+  // takes off the field, and the named reference is cleared.
+  if (const uint32_t second = SecondActor(base, source); second && PathIs(base, target, "actor scratch")) {
+    return WithThirdActor(ctx, base, second);
+  }
+  if (SecondActor(base, target)) {
+    Keep(ctx, base, kActorSlot, 0);
+    return;
+  }
+  // Its two ways to the entry: "joined scratch" is set to it, and "return joined data.<last>.minion" gets the new actor
+  // (ops 191 and 192). Players 1 and 2 have the same actor in the named references (ops 229 and 243), player 3 has it here.
+  const uint32_t item = Item(base, target, 0);
+  const bool returned = item && Named(base, item + 0x1C, "return joined data");
+  g_last_is_third = returned || (item && Named(base, item + 0x1C, "joined scratch"));
   __imp__sub_821D8408(ctx, base);
   g_last_is_third = false;
+  const uint32_t field = returned && Count(base, target) == 3 ? Item(base, target, 2) : 0;
+  if (field && Named(base, field + 0x1C, "minion")) {
+    const uint32_t actor = Target(base, Item(base, g_players, 2), "minion");
+    Keep(ctx, base, kActorSlot, actor);
+    REXLOG_INFO("Extra players: player 3's Skylander is actor {:08X}", actor);
+  }
+}
+
+// ---- 7. The level change ------------------------------------------------------------------------------------------------
+
+// Four scripts walk "portal control data.loaded objects": the clean-up at a level change and the switch to the title screen
+// (both let each object leave), "Init Minions in Level" (does something for items only) and the tuning macro (takes the first
+// that fits). The op copies the list while it runs, so the object has to be in it no longer than that. The place behind the
+// third item is there: the list's room is at +0xC, four in the snapshots and checked here. With less, or with the copy
+// still in the list, nothing is done.
+REX_HOOK_RAW(sub_821D5468) {
+  const uint32_t object = On() && g_players ? Kept(base, kObjectSlot) : 0;
+  const uint32_t path = object ? Word(base, ctx.r3.u32 + 0x20) : 0;
+  if (!object || !PortalControlPathIs(base, path, "loaded objects") || Number(base, object, "entered") != 1) {
+    return __imp__sub_821D5468(ctx, base);
+  }
+  const uint32_t objects = ListAt(ctx, base, path, 0);
+  const uint32_t items = ListOf(base, objects, "Portal Loaded Data") ? Word(base, objects + 0x14) : 0;
+  if (!Object(items) || Count(base, objects) != 3 || Word(base, objects + 0xC) < 4) return __imp__sub_821D5468(ctx, base);
+  const uint32_t before = Word(base, items + 12);
+  SetWord(base, items + 12, object);
+  SetWord(base, objects + 8, 4);
+  __imp__sub_821D5468(ctx, base);
+  SetWord(base, objects + 8, 3);
+  SetWord(base, items + 12, before);
+  REXLOG_INFO("Extra players: player 3's object {:08X} goes with the portal's three", object);
 }
 
 // ---- 3. The portal sees two players -------------------------------------------------------------------------------------
