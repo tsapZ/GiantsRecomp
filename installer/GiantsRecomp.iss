@@ -8,6 +8,7 @@
 AppId={{1F12B332-CD84-471A-BE9F-7F3BFA614A6D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+AppPublisher=tsapZ
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
@@ -23,6 +24,9 @@ WizardStyle=modern
 [Files]
 Source: "staging\giantsrecompiled.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; The port's license and those of the code by others in it (just/game.just stages both).
+Source: "staging\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\giantsrecomp_xexcheck.exe"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "settings_template.toml"; DestDir: "{tmp}"; Flags: dontcopy
 Source: "extract-xiso.exe"; DestDir: "{tmp}"; Flags: dontcopy
