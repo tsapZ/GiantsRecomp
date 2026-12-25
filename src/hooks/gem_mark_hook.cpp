@@ -248,14 +248,20 @@ namespace giantsrecomp {
 void InstallGemMark(const std::filesystem::path& rom_dir) { g_rom = rom_dir; }
 
 void GemBoxComes(uint8_t* base, const char* gem) {
-  if (!gem || !skylanders::run::GemsAreRandom()) return;
+  if (!gem) return;
+  if (!skylanders::run::GemsAreRandom()) {
+    skylanders::GemBoxNames(gem);  // the box says it already, no message of the menu over the one of the game
+    return;
+  }
   const auto& gems = Gems();
   const size_t toy = size_t(std::find(gems.begin(), gems.end(), gem) - gems.begin());
   if (toy >= gems.size()) return;
   std::lock_guard lock(g_mutex);
   if (const int last = g_box; last >= 0) PutText(base, g_own_name[size_t(last)], 0);
   g_box = -1;
-  if (!PutText(base, g_own_name[toy], NameText(base, toy, skylanders::GemJoiner(gem)))) return;
+  const std::string joins = skylanders::GemJoiner(gem);
+  if (!PutText(base, g_own_name[toy], NameText(base, toy, joins))) return;
+  skylanders::GemBoxNames(joins);
   g_box = int(toy);
   g_box_until = std::chrono::steady_clock::now() + std::chrono::seconds(15);  // it came 4 s after the pickup
   REXLOG_INFO("Soul Gem mark: the pickup's box names who joins");
