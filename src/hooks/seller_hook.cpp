@@ -46,6 +46,7 @@
 REXCVAR_DECLARE(bool, run_seller);  // the library's (portal_rex/run_rules.cpp)
 
 extern "C" void __imp__sub_821E2438(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_821CAD98(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_821CA8B8(PPCContext& __restrict ctx, uint8_t* base);  // copy(actor, place, turn) -> the new actor
 extern "C" void sub_821DFCE8(PPCContext& __restrict ctx, uint8_t* base);  // resolve(out, path, items left out, 0)
 
@@ -305,6 +306,23 @@ bool SellerActor(uint8_t* base, uint32_t actor) {
 
 void SellerActorDone() { g_running = false; }
 
+namespace {
+// The one the hub's scripts copy never plays and so gets no update (SellerActor); the game only asks for his state.
+void NoteTemplate(uint8_t* base, uint32_t actor) {
+  const uint32_t name = Load(base, actor + kName);
+  if (!name || rex::memory::load_and_swap<uint32_t>(base + (name & ~1u)) != 0x41757269u) return;  // "Auri"
+  const uint32_t state = Load(base, actor + kState);
+  if (Load(base, actor) != kActor || state < kGone || !NameIs(base, actor + kName, "Auric(Template)")) return;
+  g_template = actor;
+  static uint32_t told = ~0u;
+  if (told != state) {
+    told = state;
+    REXLOG_INFO("Seller: the hub's place for Auric is there (state {}, reach {:.1f} {:.1f})", state, LoadFloat(base, actor + kReach),
+                LoadFloat(base, actor + kReach + 4));
+  }
+}
+}  // namespace
+
 void SellerReference(uint8_t* base, uint32_t where, uint32_t source, uint32_t op) {
   static constexpr std::array<const char*, 3> kActivator = {"dialogue scratch", "status data", "activator"};
   if (!g_copy || !source || !PathIs(base, op, kActivator)) return;
@@ -313,6 +331,13 @@ void SellerReference(uint8_t* base, uint32_t where, uint32_t source, uint32_t op
 }
 
 }  // namespace giantsrecomp
+
+// The state an actor is to have (r3 the actor, r4 the state): the actors' loop (sub_821E93F8) calls it for everybody of the scene in
+// every frame, right before the update of those who play.
+REX_HOOK_RAW(sub_821CAD98) {
+  if (giantsrecomp::g_watch && !giantsrecomp::g_template && ctx.r3.u32) giantsrecomp::NoteTemplate(base, ctx.r3.u32);
+  __imp__sub_821CAD98(ctx, base);
+}
 
 // The scripts' check of a value (r3 the op: +0x1C the path, +0x20 the comparison, 4 is >, +0x1A how many ops a no skips).
 REX_HOOK_RAW(sub_821E2438) {
