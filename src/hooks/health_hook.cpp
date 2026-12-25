@@ -39,6 +39,7 @@
 
 #include "multiplier_cheats_hook.h"
 #include "script_objects.h"
+#include "seller_hook.h"
 
 REXCVAR_DEFINE_BOOL(cheat_no_health_loss, false, "Extras",
                     "Skylanders don't lose health when they get hit (achievements don't unlock while it's on)");
@@ -151,6 +152,8 @@ bool SkipSubtraction(const PPCRegister& r30, const char* path) {
 // 0x821D84B4 in sub_821D8408 (set *reference to), just before the target variable's setter is
 // called: r3 = where the reference is kept, r28 = the resolved source, r31 = the op.
 void ScriptSetReferenceHook(PPCRegister& r3, PPCRegister& r28, PPCRegister& r31) {
+  // Who pressed which character's button (seller_hook.cpp); returns at once without the shop character.
+  giantsrecomp::SellerReference(Base(), r3.u32, r28.u32, r31.u32);
   if (!r28.u32 || !IsJoinedHpReference(r31.u32)) return;
   {
     std::lock_guard<std::mutex> lock(g_players_mutex);

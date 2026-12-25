@@ -103,6 +103,36 @@ constexpr ItemPicture kItems[] = {
     {303, false, "magicitem_darklightcrypt"}, {304, false, "magicitem_volcanicvault"},
 };
 
+// The Soul Gems (found 2026-12-24 in the level archives): each level holds the picture of the Skylander in its own gem,
+// "models/characters/.../<model>avatar.png", 128x128 with a clear background, and every level the silver frame the game's
+// collection puts round them, "levels/includes/ui_main/sprites/collections/soulgemframe.png", 256x256 with an open middle.
+// By figure id: the level's archive and the start of the picture's name.
+struct SoulGemPicture {
+  uint16_t id;
+  const char* archive;
+  const char* model;
+};
+constexpr SoulGemPicture kSoulGems[] = {
+    {112, "Level_200", "titanlife"},                  // Tree Rex
+    {105, "Level_201", "firedog"},                    // Hot Dog
+    {100, "Level_202_ArkeyanCopter", "eagle"},        // Jet-Vac
+    {111, "Level_203_The_Machine", "steampunkgirl"},  // Sprocket
+    {114, "Level_204_Choices", "cyclopsgiant"},       // Eye-Brawl
+    {101, "Level_205_PirateCards", "giantair"},       // Swarm
+    {102, "Level_206", "earthgiant"},                 // Crusher
+    {106, "Level_207_Arkus_Adventure", "icevalkyrie"},  // Chill
+    {107, "Level_208_Ice", "whale"},                  // Thumpback
+    {110, "Level_209_GiantRobot", "robogiant2"},      // Bouncer
+    {108, "Level_210_TheVillage", "alchemist"},       // Pop Fizz
+    {103, "Level_211_Final_Level", "earthdragon"},    // Flashwing
+    {115, "Level_212_Defend_the_Ship", "undeadrider"},  // Fright Rider
+    {113, "Level_213_Tutotial", "shroomy"},           // Shroomboom
+    {104, "Level_214_Tutotial_2", "firegiant"},       // Hot Head
+    {109, "Level_215_Enter_Arkus", "djini"},          // Ninjini
+};
+constexpr std::string_view kSoulGemFrame = "/collections/soulgemframe.png";
+constexpr std::string_view kSoulGemEnd = "avatar";
+
 struct Portrait {
   std::string deco;  // the archive's suffix in lower case: "", "legendary", "alt", "red", "dark"
   std::string name;  // the picture's file name in lower case, without ".png"
@@ -114,6 +144,7 @@ std::unordered_map<uint16_t, std::vector<Portrait>> g_portraits;               /
 std::unordered_map<std::string, std::shared_ptr<const FigureImage>> g_art;    // by art key
 // The collection scene's sidekick and item portraits, by picture name.
 std::unordered_map<std::string, std::shared_ptr<const FigureImage>> g_named;
+std::filesystem::path g_rom;  // set once, before any other thread asks
 
 std::string Lower(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(),
@@ -236,6 +267,30 @@ void Load(std::filesystem::path rom) {
               std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
 }
 
+void ReadSoulGems() {
+  const auto start = Clock::now();
+  bool framed = false;
+  int gems = 0;
+  for (const SoulGemPicture& gem : kSoulGems) {
+    const std::string wanted = std::string(gem.model) + std::string(kSoulGemEnd);
+    ReadPictures(
+        g_rom / "level" / (std::string(gem.archive) + ".bld"),
+        [&](const alchemy::Igz6File::Image& image) {
+          return PictureName(image.name) == wanted || (!framed && Lower(image.name).ends_with(kSoulGemFrame));
+        },
+        [&](const alchemy::Igz6File::Image& image, alchemy::RgbaImage&& rgba) {
+          alchemy::FlipVertically(rgba);  // upside down like the portraits
+          const bool frame = PictureName(image.name) != wanted;
+          if (frame) framed = true;
+          else ++gems;
+          std::lock_guard<std::mutex> lock(g_mutex);
+          g_art[frame ? "soulgem:frame" : "soulgem:" + std::to_string(gem.id)] = ToFigureImage(std::move(rgba));
+        });
+  }
+  REXLOG_INFO("Soul Gem pictures: {} of {}, frame {}, in {} ms", gems, std::size(kSoulGems), framed ? "read" : "missing",
+              std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+}
+
 // The plain portrait's name of a Skylander (not a Series 2, LightCore or other deco one).
 std::string PlainName(uint16_t id) {
   auto it = g_portraits.find(id);
@@ -308,7 +363,15 @@ std::shared_ptr<const FigureImage> Lookup(uint16_t id, uint16_t variant) {
 
 }  // namespace
 
+void LoadSoulGemPictures() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    if (!g_rom.empty()) std::thread(ReadSoulGems).detach();
+  });
+}
+
 void InstallToyPortraits(const std::filesystem::path& rom_dir) {
+  g_rom = rom_dir;
   std::thread(Load, rom_dir).detach();
   skylanders::SetFigureImageProvider(
       [](uint16_t id, uint16_t variant) { return Lookup(id, variant); });
