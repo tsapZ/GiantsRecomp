@@ -60,10 +60,13 @@ constexpr uint32_t kActor = 0x820D83B0;           // the actors' vtable
 constexpr uint32_t kActorReference = 0x820DF7C0;  // the vtable of a script's reference to an actor, its target at +0x1C
 constexpr uint32_t kName = 0x08, kPutPlace = 0x24, kPlace = 0x3C, kState = 0x54, kScene = 0x9C, kActorSize = 0xA0;
 constexpr uint32_t kTurn = 0x10;           // of a place
+constexpr uint32_t kReach = 0xD0;          // of an actor: how near a player has to come (sub_821E93F8), times the factor below
+constexpr uint32_t kReachFactor = 0x820D0104;
 constexpr uint32_t kNear = 1;              // up to this state a player is in reach. Out of it a copied actor is deleted by the
                                            // game (sub_821CAD98: leaving 0/1 with a list of copies at the original makes it 4), so
                                            // he is only made beside an Auric that is near, and again when somebody comes back
 constexpr uint32_t kGone = 3;              // from this state on
+constexpr uint32_t kTemplate = 5;          // never plays, only gets copied
 constexpr uint32_t kNoValue = 0x82305CB0;  // the game's own `li r3,0; blr`
 
 // The scripts' references "Minion - Player 1" and "- Player 2", the Skylanders on the field: in the data that is loaded once
@@ -79,9 +82,11 @@ constexpr uint32_t kResolved = 0x826718C0;
 // From Auric towards the player and to the side, so that he doesn't stand in front of the real one's counter.
 constexpr float kTowards = 3.0f, kAside = 4.0f;
 
-uint32_t g_model = 0;    // the hub's Auric, as seen in the last frame's update
+uint32_t g_model = 0;     // the Auric who plays near a player, as seen in the last frame's update
+uint32_t g_template = 0;  // "Auric(Template)" in the open hub, the one the hub's own scripts copy; he is not drawn himself
 uint32_t g_copy = 0;     // the seller
 uint32_t g_name = 0;     // his name's address, to tell him from another actor in the same memory later
+uint32_t g_place_of = 0;  // the template, when this frame's copy is made from it
 bool g_watch = false;    // in the hub, with the setting on or the seller there
 bool g_seen = false;     // his update has run
 bool g_lost = false;     // the game took the last one away: the library has him made again
@@ -96,6 +101,18 @@ void StoreFloat(uint8_t* base, uint32_t at, float v) { rex::memory::store_and_sw
 // An actor that plays.
 bool Plays(uint8_t* base, uint32_t actor) {
   return Readable(base, actor, kActorSize) && Load(base, actor) == kActor && Load(base, actor + kState) < kGone;
+}
+
+// Whether the game would let a copy of `model` play now, with this Skylander: its own rule in sub_821E93F8.
+bool InReach(uint8_t* base, uint32_t model, uint32_t skylander) {
+  const float reach = LoadFloat(base, model + kReach) * LoadFloat(base, kReachFactor);
+  if (!(reach > 0)) return LoadFloat(base, model + kReach + 4) == 0;  // no reach at all: always there
+  float far = 0;
+  for (uint32_t k = 0; k < 12; k += 4) {
+    const float d = LoadFloat(base, model + kPlace + k) - LoadFloat(base, skylander + kPlace + k);
+    far += d * d;
+  }
+  return far < reach * reach;
 }
 
 // A player's Skylander on the field, 0 for none.
@@ -138,7 +155,9 @@ void MakeSeller(PPCContext& ctx, uint8_t* base, uint32_t model, uint32_t skyland
     dx /= far, dz /= far;
   }
   const float towards = std::min(kTowards, far / 2);
-  const float at[3] = {x + dx * towards - dz * kAside, y, z + dz * towards + dx * kAside};
+  // The template marks a free place of its own; beside an Auric who plays there is room to the side.
+  const bool here = model == g_place_of;
+  const float at[3] = {here ? x : x + dx * towards - dz * kAside, y, here ? z : z + dz * towards + dx * kAside};
   uint32_t made;
   {
     GuestCall call(ctx);
@@ -225,8 +244,8 @@ void Asked(PPCContext& ctx, uint8_t* base, uint32_t op) {
 }  // namespace
 
 void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool idle) {
-  const uint32_t model = g_model;
-  g_model = 0;
+  const uint32_t near_one = g_model, hub_one = g_template;
+  g_model = g_template = 0;
   if (!level.starts_with("Level_Hub_")) {
     g_watch = g_lost = false;
     g_copy = g_pressed_in = 0;
@@ -246,7 +265,9 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   const uint32_t first = Skylander(base, 0);
   sight.in_hub = true;
   // The game's own state only, no clock of the PC's: two linked copies make him in the same frame.
-  sight.calm = idle && first && model && Plays(base, model);
+  g_place_of = hub_one && first && InReach(base, hub_one, first) ? hub_one : 0;
+  const uint32_t model = g_place_of ? g_place_of : near_one && Plays(base, near_one) ? near_one : 0;
+  sight.calm = idle && first && model;
   sight.there = g_copy && g_seen;
   sight.gone = g_lost;
   sight.may_open = idle;  // the press itself only gets through without another talk and without a menu
@@ -263,14 +284,19 @@ bool SellerActor(uint8_t* base, uint32_t actor) {
     g_seen = g_running = true;
     return true;
   }
-  if (g_copy || g_model || Load(base, actor) != kActor || Load(base, actor + kState) > kNear) return false;
+  const uint32_t state = Load(base, actor + kState);
+  if (g_copy || (g_model && g_template) || Load(base, actor) != kActor || state == kGone || state == kGone + 1) return false;
   // "Auric(Template)" for one the hub's scripts made, "Auric_store" and "Auric- Store" where the level holds him.
   const uint32_t name = Load(base, actor + kName);
   for (const char* auric : {"Auric(Template)", "Auric_store", "Auric- Store", "Auric"}) {
     // The first letters without asking whether they are readable: the actor plays, and there are hundreds of them.
     if (!name || rex::memory::load_and_swap<uint32_t>(base + (name & ~1u)) != 0x41757269u) break;  // "Auri"
     if (NameIs(base, actor + kName, auric)) {
-      g_model = actor;
+      if (state == kTemplate) {
+        g_template = actor;
+      } else if (state <= kNear) {
+        g_model = actor;
+      }
       break;
     }
   }
