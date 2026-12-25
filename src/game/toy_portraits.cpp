@@ -370,6 +370,8 @@ void LoadSoulGemPictures() {
   });
 }
 
+std::shared_ptr<const FigureImage> PortraitOf(uint16_t id, uint16_t variant) { return Lookup(id, variant); }
+
 void InstallToyPortraits(const std::filesystem::path& rom_dir) {
   g_rom = rom_dir;
   std::thread(Load, rom_dir).detach();
