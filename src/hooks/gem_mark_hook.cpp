@@ -20,7 +20,10 @@
 // shows "CU_New_SoulGem" ("You found a Soul Gem! New power is available:") and "<toy id>_<model>_Upgrade" ("Shake it!
 // for Pop Fizz"). While random Soul Gems are on, the first shows the game's own shorter "CU_New_YouFoundSoulGem_PreNari"
 // ("You found a Soul Gem!") and the second the name of who joins, so the game's box stays and is right in every
-// language. The question after it ("Would you like to preview Pop Fizz?") stays as it is: its movie is that one's, and
+// language. The box itself ("UI - Theatrical Report - Soul Gem - Create") takes that Skylander's own name, "108_Toy_Name",
+// as its second line. That text is there once for the whole game (the HUD, the collection), so it is the joiner's only from
+// the pickup until the box has gone (GemBoxComes, GemBoxShows).
+// The question after it ("Would you like to preview Pop Fizz?") stays as it is: its movie is that one's, and
 // so is the power the save gets. With nobody left to join, or the switch off, the game's texts are back.
 //
 // The objects go with the level and their memory is used again: before a pointer is written, the object's vtable, its
@@ -33,6 +36,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -137,6 +141,11 @@ std::mutex g_mutex;
 Text g_found;                       // CU_New_SoulGem
 Text g_short;                       // CU_New_YouFoundSoulGem_PreNari
 std::array<Text, kToys> g_upgrade;  // <toy id>_<model>_Upgrade
+std::array<Text, kToys> g_own_name;  // <toy id>_Toy_Name
+
+// The box about a pickup: the toy whose name is the joiner's now (-1: none), and until when when nothing more is heard of it.
+std::atomic<int> g_box{-1};
+std::chrono::steady_clock::time_point g_box_until{};
 
 // The level's text object has got its text.
 void TextGiven(const uint8_t* base, uint32_t object) {
@@ -148,9 +157,10 @@ void TextGiven(const uint8_t* base, uint32_t object) {
     text = &g_found;
   } else if (key == "CU_New_YouFoundSoulGem_PreNari") {
     text = &g_short;
-  } else if (key[0] == '1' && key[3] == '_' && key.ends_with("_Upgrade")) {
+  } else if (const bool name = key.size() == 12 && key.ends_with("_Toy_Name");
+             key[0] == '1' && key[3] == '_' && (name || key.ends_with("_Upgrade"))) {
     const int toy = 100 + (key[1] - '0') * 10 + (key[2] - '0') - kFirstToy;
-    if (toy >= 0 && toy < kToys) text = &g_upgrade[size_t(toy)];
+    if (toy >= 0 && toy < kToys) text = &(name ? g_own_name : g_upgrade)[size_t(toy)];
   }
   if (!text) return;
   std::lock_guard lock(g_mutex);
@@ -201,8 +211,8 @@ uint32_t NameText(uint8_t* base, size_t toy, const std::string& name) {
   return at;
 }
 
-// The message's texts for the switch as it is now.
-void Texts(uint8_t* base, bool random) {
+// Whose gem each toy's is.
+const std::array<std::string, kToys>& Gems() {
   static const std::array<std::string, kToys> gems = [] {
     std::array<std::string, kToys> out;
     for (int i = 0; i < kToys; ++i) {
@@ -212,6 +222,12 @@ void Texts(uint8_t* base, bool random) {
     }
     return out;
   }();
+  return gems;
+}
+
+// The message's texts for the switch as it is now.
+void Texts(uint8_t* base, bool random) {
+  const std::array<std::string, kToys>& gems = Gems();
   std::lock_guard lock(g_mutex);
   bool any = false;
   for (size_t i = 0; i < gems.size(); ++i) {
@@ -231,8 +247,36 @@ namespace giantsrecomp {
 
 void InstallGemMark(const std::filesystem::path& rom_dir) { g_rom = rom_dir; }
 
+void GemBoxComes(uint8_t* base, const char* gem) {
+  if (!gem || !skylanders::run::GemsAreRandom()) return;
+  const auto& gems = Gems();
+  const size_t toy = size_t(std::find(gems.begin(), gems.end(), gem) - gems.begin());
+  if (toy >= gems.size()) return;
+  std::lock_guard lock(g_mutex);
+  if (const int last = g_box; last >= 0) PutText(base, g_own_name[size_t(last)], 0);
+  g_box = -1;
+  if (!PutText(base, g_own_name[toy], NameText(base, toy, skylanders::GemJoiner(gem)))) return;
+  g_box = int(toy);
+  g_box_until = std::chrono::steady_clock::now() + std::chrono::seconds(15);  // it came 4 s after the pickup
+  REXLOG_INFO("Soul Gem mark: the pickup's box names who joins");
+}
+
+void GemBoxShows() {
+  if (g_box.load(std::memory_order_relaxed) < 0) return;
+  std::lock_guard lock(g_mutex);
+  g_box_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+}
+
 void GemMarkFrame(uint8_t* base) {
   using Clock = std::chrono::steady_clock;
+  if (g_box.load(std::memory_order_relaxed) >= 0) {
+    std::lock_guard lock(g_mutex);
+    if (const int toy = g_box; toy >= 0 && Clock::now() > g_box_until) {
+      PutText(base, g_own_name[size_t(toy)], 0);
+      g_box = -1;
+      REXLOG_INFO("Soul Gem mark: the pickup's box has gone, the name is the game's again");
+    }
+  }
   static bool loading = false, last = false;
   static Clock::time_point next{};
   const bool random = skylanders::run::GemsAreRandom();
