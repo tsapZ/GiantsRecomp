@@ -60,6 +60,9 @@ constexpr uint32_t kActor = 0x820D83B0;           // the actors' vtable
 constexpr uint32_t kActorReference = 0x820DF7C0;  // the vtable of a script's reference to an actor, its target at +0x1C
 constexpr uint32_t kName = 0x08, kPutPlace = 0x24, kPlace = 0x3C, kState = 0x54, kScene = 0x9C, kActorSize = 0xA0;
 constexpr uint32_t kTurn = 0x10;           // of a place
+constexpr uint32_t kNear = 1;              // up to this state a player is in reach. Out of it a copied actor is deleted by the
+                                           // game (sub_821CAD98: leaving 0/1 with a list of copies at the original makes it 4), so
+                                           // he is only made beside an Auric that is near, and again when somebody comes back
 constexpr uint32_t kGone = 3;              // from this state on
 constexpr uint32_t kNoValue = 0x82305CB0;  // the game's own `li r3,0; blr`
 
@@ -231,7 +234,7 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
     return;
   }
   if (g_copy && (!Plays(base, g_copy) || Load(base, g_copy + kName) != g_name)) {
-    // Seen while the hub still loaded (2026-12-25): made 1 s before the load was over, gone in the next frame.
+    // The players went out of his reach (kNear).
     REXLOG_INFO("Seller: the game took the character away ({})",
                 Plays(base, g_copy) ? "another one is in his memory" : "he no longer plays");
     g_copy = 0;
@@ -260,7 +263,7 @@ bool SellerActor(uint8_t* base, uint32_t actor) {
     g_seen = g_running = true;
     return true;
   }
-  if (g_copy || g_model || Load(base, actor) != kActor || Load(base, actor + kState) >= kGone) return false;
+  if (g_copy || g_model || Load(base, actor) != kActor || Load(base, actor + kState) > kNear) return false;
   // "Auric(Template)" for one the hub's scripts made, "Auric_store" and "Auric- Store" where the level holds him.
   const uint32_t name = Load(base, actor + kName);
   for (const char* auric : {"Auric(Template)", "Auric_store", "Auric- Store", "Auric"}) {
