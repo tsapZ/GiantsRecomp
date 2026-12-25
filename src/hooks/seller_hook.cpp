@@ -245,8 +245,20 @@ void Asked(PPCContext& ctx, uint8_t* base, uint32_t op) {
 }  // namespace
 
 void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool idle) {
-  const uint32_t near_one = g_model, hub_one = g_template;
-  g_model = g_template = 0;
+  const uint32_t near_one = g_model;
+  g_model = 0;
+  static std::string hub;
+  if (level != hub) {  // another stage of the hub has its own
+    hub = level;
+    g_template = 0;
+  }
+  // Noted while the level loads and kept (NoteTemplate), so looked at again before each use.
+  if (g_template && !(Readable(base, g_template, kActorSize) && Load(base, g_template) == kActor &&
+                      Load(base, g_template + kState) == kTemplate && NameIs(base, g_template + kName, "Auric(Template)"))) {
+    REXLOG_INFO("Seller: the hub's place for Auric is gone");
+    g_template = 0;
+  }
+  const uint32_t hub_one = g_template;
   if (!level.starts_with("Level_Hub_")) {
     g_watch = g_lost = false;
     g_copy = g_pressed_in = 0;
@@ -307,12 +319,13 @@ bool SellerActor(uint8_t* base, uint32_t actor) {
 void SellerActorDone() { g_running = false; }
 
 namespace {
-// The one the hub's scripts copy never plays and so gets no update (SellerActor); the game only asks for his state.
+// The one the hub's scripts copy never plays and so gets no update (SellerActor); the game only asks for his state, once while
+// the level loads.
 void NoteTemplate(uint8_t* base, uint32_t actor) {
   const uint32_t name = Load(base, actor + kName);
   if (!name || rex::memory::load_and_swap<uint32_t>(base + (name & ~1u)) != 0x41757269u) return;  // "Auri"
   const uint32_t state = Load(base, actor + kState);
-  if (Load(base, actor) != kActor || state < kGone || !NameIs(base, actor + kName, "Auric(Template)")) return;
+  if (Load(base, actor) != kActor || state != kTemplate || !NameIs(base, actor + kName, "Auric(Template)")) return;
   g_template = actor;
   static uint32_t told = ~0u;
   if (told != state) {
@@ -333,7 +346,7 @@ void SellerReference(uint8_t* base, uint32_t where, uint32_t source, uint32_t op
 }  // namespace giantsrecomp
 
 // The state an actor is to have (r3 the actor, r4 the state): the actors' loop (sub_821E93F8) calls it for everybody of the scene in
-// every frame, right before the update of those who play.
+// every frame, right before the update of those who play, and the level's start (sub_821E8AD8) once for everybody.
 REX_HOOK_RAW(sub_821CAD98) {
   if (giantsrecomp::g_watch && !giantsrecomp::g_template && ctx.r3.u32) giantsrecomp::NoteTemplate(base, ctx.r3.u32);
   __imp__sub_821CAD98(ctx, base);
