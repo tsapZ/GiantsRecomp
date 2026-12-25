@@ -6,8 +6,7 @@
 // The game keeps two characters loaded (the count at 0x820C4970), so he plays a copy of player 1's. He comes along into the
 // next level. Known gaps: his health panel lies over player 1's, the camera and the leash follow players 1 and 2 only,
 // nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
-// swapped while he plays (his copy is made from what that figure loaded). His Skylander gets no targeting set either
-// ("Activate/Deactivate Minion" hands those out for the first and second controller only). First run 2026-12-24: he comes in
+// swapped while he plays, not after its defeat either (his copy is made from what that figure loaded). First run 2026-12-24: he comes in
 // and stands in the world. 8. and 9. were wrong there; with them the hub was right on 2026-12-25, but he stayed behind in the
 // next two levels; 10. ran the same day.
 //
@@ -48,6 +47,16 @@
 //     is an "Exit Object", a new place and an "Enter Object". Neither knows player 3. So when he is too far from player 1,
 //     or should play and is not in the field, he comes in once more the way he joined (4.); "Activate/Deactivate Minion"
 //     takes his old Skylander off the field before it makes the new one, as for a figure that is changed.
+// 11. Fighting. Whom an attack can hit is in a targeting set, which "Activate/Deactivate Minion" gives to the first and the
+//     second controller's Skylander only (ops 409 to 416). Player 3 takes player 2's: the same enemies, and op 418 takes him
+//     off his own friends. Enemies need nothing: he is in their sets as every player (op 401 adds him).
+// 12. The figure's record. Players 1 and 3 play one figure. Each Skylander has a health number of its own, but the players'
+//     update stores each one's changes in the figure's record (its ops 409 to 411), from which the next Skylander of that figure
+//     starts: it stays player 1's. A defeat asks for the figure to be taken off the portal, by the tag numbers in the loaded
+//     object: player 3's object has a number that no figure has, so nobody has to take player 1's off. What he earns goes to
+//     that figure as it is ("Award Experience": everybody but player 2 is the first; gold: by the entry's tag data).
+// 13. Defeated. "Finalize Minion Defeat Sequence" takes the Skylander away and sets the entry's "respawning"; the game then waits
+//     for another figure. Player 3 comes in again (10.) as long as player 1 stands.
 //
 // All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
 
@@ -106,6 +115,10 @@ constexpr uint32_t kSet = 0x820DF2A8, kSetList = 0x18;  // ScriptSet, a named se
 constexpr uint32_t kSetReference = 0x820DF988;
 constexpr uint32_t kSetValue = 0x820E1178;      // its right side, an expression (kExpression) lying in the op, at +0x20
 constexpr uint32_t kFindVariable = 0x820DFB68;  // its name at +0x24
+constexpr uint32_t kFindSubset = 0x820E14C0;
+constexpr uint32_t kCheckSize = 0x48;           // from a "check reference" to the op behind it (B81CF8E0, B81D1EA8)
+// The scripts' position: a check that fails adds the ops to skip to it (lwz r11,7716 at the end of sub_821D7948).
+constexpr uint32_t kScriptPosition = 0x82671E24;
 constexpr uint32_t kFoundVariable = 0x38;       // in a find variable: what it found (its getter sub_821D6688: lwz r10,56(r3))
 constexpr uint32_t kExpression = 0x820DD808;    // its left side's path at +8
 constexpr uint32_t kLoopValueSize = 0x28;       // the class' registered size (sub_821B1B70)
@@ -357,6 +370,25 @@ void LogPlayers(uint8_t* base) {
     told = state;
     REXLOG_INFO("Extra players: {}", state);
   }
+  // Who was hit, and who got what: "player stat tracking" counts what the entry's own Skylander did.
+  static std::string told_fight;
+  static Clock::time_point fought;
+  if (const auto now = Clock::now(); g_third_controller && now - fought >= std::chrono::milliseconds(500)) {
+    fought = now;
+    std::string fight;
+    for (uint32_t i = 0; i < 3; ++i) {
+      const uint32_t entry = Item(base, g_players, i), health = Target(base, entry, "hp");
+      const uint32_t stats = Field(base, entry, "player stat tracking");
+      fight += fmt::format("{}{}: health {} defeated {} beat {} xp {} loot {}", i ? "; " : "", i + 1,
+                           Is(base, health, kNumber) ? int32_t(Word(base, health + 0x20)) : -1,
+                           Number(base, stats, "champions lost"), Number(base, stats, "enemies defeated"),
+                           Number(base, stats, "exp collected"), Number(base, stats, "loot collected"));
+    }
+    if (fight != told_fight) {
+      told_fight = fight;
+      REXLOG_INFO("Extra players: {}", fight);
+    }
+  }
   if (const auto now = Clock::now(); all && now - placed >= std::chrono::seconds(2)) {
     placed = now;
     REXLOG_INFO("Extra players: {}", places);
@@ -372,7 +404,8 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   constexpr float kWarpAlong = 120 * 0.3048f, kWarpUp = 150 * 0.3048f;
   // Two seconds too far away: a warp or a level's start is over by then. Ten without being on the field: "Init Minions in
   // Level" lets everybody in within the first of them.
-  constexpr uint32_t kFar = 240, kGone = 1200, kTries = 3;
+  // Three after a defeat: the falling and its sounds are over when "respawning" is set.
+  constexpr uint32_t kFar = 240, kGone = 1200, kFallen = 360, kTries = 3;
   // The global "Cutscene State" (above 0: a scene runs), at the same place on the ship and in the village; its name is
   // checked each time. The game's leash does nothing in a scene either (its ops 10 to 47): scenes move the players about.
   constexpr uint32_t kCutscene = 0xB81A3810;
@@ -383,7 +416,14 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
     tries = 0;
     return false;
   }
-  const bool gone = Number(base, object, "entered") == 0;
+  // 13. Not while player 1 is down as well: his figure is to be changed then, and with it what the copy is made from.
+  const uint32_t health = Target(base, first, "hp");
+  const bool fallen = Number(base, third, "respawning") == 1;
+  if (fallen && (!Is(base, health, kNumber) || int32_t(Word(base, health + 0x20)) <= 0)) {
+    fine = g_loops;
+    return false;
+  }
+  const bool gone = fallen || Number(base, object, "entered") == 0;
   float along = 0.0f, up = 0.0f;
   const uint32_t to = Target(base, first, "minion"), from = Target(base, third, "minion");
   if (!gone && to && from) {
@@ -408,13 +448,15 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
     fine = g_loops;
     return false;
   }
-  if (g_loops - fine < (gone ? kGone : kFar) || tries > kTries) return false;
+  if (g_loops - fine < (fallen ? kFallen : gone ? kGone : kFar) || tries > kTries) return false;
   fine = g_loops;
   if (++tries > kTries) {
     REXLOG_WARN("Extra players: player 3 did not get back to the others in {} tries", kTries);
     return false;
   }
-  if (gone) {
+  if (fallen) {
+    REXLOG_INFO("Extra players: player 3 was defeated, he comes in again");
+  } else if (gone) {
     REXLOG_INFO("Extra players: player 3 plays but is not on the field, he comes in again");
   } else {
     REXLOG_INFO("Extra players: player 3 is left behind, {:.1f} along and {:.1f} up from player 1, he comes in again", along, up);
@@ -503,6 +545,25 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of player 1's loaded object {:08X}", copy, source);
 }
 
+// ---- 12. One figure, two players ----------------------------------------------------------------------------------------
+
+// Before each turn of the players' loop. The record's "hp" is what "minion description.hp" points to, for both the same number;
+// both numbers are of one type (checked), so the word is copied as it is.
+void KeepRecord(uint8_t* base) {
+  constexpr uint32_t kNumberType = 0x1C;
+  constexpr int32_t kNoFigure = 0x7FFFFFFF;  // a toy's serial number is compared with it, nothing is looked up by it
+  const uint32_t object = Kept(base, kObjectSlot);
+  if (!g_third_controller || !object || !Kept(base, kActorSlot)) return;
+  const uint32_t first = Item(base, g_players, 0);
+  const uint32_t live = Target(base, first, "hp"), stored = Target(base, Target(base, first, "minion description"), "hp");
+  if (Target(base, first, "minion") && live != stored && Is(base, live, kNumber) && Is(base, stored, kNumber) &&
+      Word(base, live + kNumberType) == Word(base, stored + kNumberType)) {
+    SetWord(base, stored + 0x20, Word(base, live + 0x20));
+  }
+  // "Activate/Deactivate Minion" writes the figure's number (op 347) and finds the record with it in the same turn (op 349).
+  if (Number(base, object, "entered") == 1) SetNumber(base, Field(base, object, "tag"), "rfid", kNoFigure);
+}
+
 // ---- 9. A place of his own ----------------------------------------------------------------------------------------------
 
 // Whether the loop tries places around an actor: "loop value (8)", and one of the next ops sets the angle to 45 times this
@@ -573,6 +634,7 @@ REX_HOOK_RAW(sub_821E2530) {
   if (g_third_controller) g_third_pad = g_third_controller;
   static bool told = false;
   if (g_players) {
+    KeepRecord(base);
     LogPlayers(base);
   } else if (!told && !ListOf(base, list, "Player Joined Data")) {
     told = true;  // without this line a run could not tell "no list" from "nobody joined"
@@ -648,12 +710,46 @@ REX_HOOK_RAW(sub_821D4938) {
   SetWord(base, list + 8, 3);
 }
 
+namespace {
+
+// Whether a path is just the accessor "second controller".
+bool IsSecondController(uint8_t* base, uint32_t path) {
+  const uint32_t accessor = Count(base, path) == 1 ? Item(base, path, 0) : 0;
+  return accessor && Word(base, accessor + 0x14) == kSecondControllerGetter;
+}
+
+// An op's execute, with player 3's controller as the second one while it runs. False when his has no index of the game's four:
+// then it ran as it is.
+bool WithThirdController(GuestFunction function, PPCContext& ctx, uint8_t* base) {
+  const uint32_t index = Object(g_third_controller) ? Word(base, g_third_controller + kControllerIndex) : 4;
+  if (index > 3) {
+    function(ctx, base);
+    return false;
+  }
+  const uint32_t second = Word(base, kSecondController);
+  SetWord(base, kSecondController, index);
+  function(ctx, base);
+  SetWord(base, kSecondController, second);
+  return true;
+}
+
+}  // namespace
+
 // "Game - Activate/Deactivate Minion" asks first whether its parameter "player", a controller, is player 1's, else it takes
 // the last entry. So the answer to that check says whose Skylander is made or removed. It holds for the rest of the
 // macro (no script runs in between) and ends with the players' next loop.
 REX_HOOK_RAW(sub_821D7948) {
   if (!On() || !g_third_controller) return __imp__sub_821D7948(ctx, base);
   const uint32_t op = ctx.r3.u32, left = Word(base, op + 0x1C), right = Word(base, op + 0x24);
+  // 11. "Else, is it the second controller's?", asked twice for the Skylander that is made; the one with a "find subset" behind
+  // it gives out player 2's targeting set (op 414).
+  if (g_third_enters && Word(base, op + kCheckSize) == kFindSubset && IsSecondController(base, right)) {
+    const uint32_t position = Word(base, kScriptPosition);
+    WithThirdController(__imp__sub_821D7948, ctx, base);
+    REXLOG_INFO("Extra players: player 3's Skylander {} player 2's targets",
+                Word(base, kScriptPosition) == position ? "gets" : "did not get");
+    return;
+  }
   __imp__sub_821D7948(ctx, base);
   if (PathIs(base, left, "player")) g_third_enters = Word(base, kCheckedObject) == g_third_controller;
   // 8. "Is this actor player 1's?", either way round, asked for player 3's actor: the "else" behind it means player 2.
@@ -679,27 +775,6 @@ bool ExitFindsPlayer(uint8_t* base, uint32_t op) {
   if (Count(base, path) != 2) return false;
   const uint32_t a = Item(base, path, 0), b = Item(base, path, 1);
   return a && b && Named(base, a + 0x1C, "input loaded data") && Named(base, b + 0x1C, "owner");
-}
-
-// Whether a path is just the accessor "second controller".
-bool IsSecondController(uint8_t* base, uint32_t path) {
-  const uint32_t accessor = Count(base, path) == 1 ? Item(base, path, 0) : 0;
-  return accessor && Word(base, accessor + 0x14) == kSecondControllerGetter;
-}
-
-// The "set reference" op, with player 3's controller as the second one while it runs. False when his has no index of the
-// game's four: then it ran as it is.
-bool WithThirdController(PPCContext& ctx, uint8_t* base) {
-  const uint32_t index = Object(g_third_controller) ? Word(base, g_third_controller + kControllerIndex) : 4;
-  if (index > 3) {
-    __imp__sub_821D8408(ctx, base);
-    return false;
-  }
-  const uint32_t second = Word(base, kSecondController);
-  SetWord(base, kSecondController, index);
-  __imp__sub_821D8408(ctx, base);
-  SetWord(base, kSecondController, second);
-  return true;
 }
 
 // The op, with player 3's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
@@ -744,7 +819,7 @@ REX_HOOK_RAW(sub_821D8408) {
   // takes the second controller. Scripts that ask the same for other reasons have no such op there.
   if (g_third_asked_at && op - g_third_asked_at < 0x100 && IsSecondController(base, source)) {
     g_third_asked_at = 0;
-    const bool done = WithThirdController(ctx, base);
+    const bool done = WithThirdController(__imp__sub_821D8408, ctx, base);
     REXLOG_INFO("Extra players: player 3's Skylander {} controller {:08X}", done ? "listens to" : "did not get",
                 g_third_controller);
     return;
@@ -756,7 +831,7 @@ REX_HOOK_RAW(sub_821D8408) {
     if (const uint32_t second = SecondActor(base, source)) return WithThirdActor(ctx, base, second);
     if (PathIs(base, target, "controller scr")) {
       g_third_exits = false;
-      if (!IsSecondController(base, source) || !WithThirdController(ctx, base)) {
+      if (!IsSecondController(base, source) || !WithThirdController(__imp__sub_821D8408, ctx, base)) {
         REXLOG_WARN("Extra players: player 3's controller {:08X} was not handed on", g_third_controller);
       }
       return;
