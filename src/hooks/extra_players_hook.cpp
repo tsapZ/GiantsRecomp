@@ -4,7 +4,7 @@
 //
 // What should work like that, and what does not yet: player 3 has an entry and a pad of his own, but no figure of his own.
 // The game keeps two characters loaded (the count at 0x820C4970), so he plays a copy of player 1's. He comes along into the
-// next level. Known gaps: his health panel lies over player 1's, the camera and the leash follow players 1 and 2 only,
+// next level. Known gaps: his health panel lies over player 1's,
 // nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
 // swapped while he plays, not after its defeat either (his copy is made from what that figure loaded). First run 2026-12-24: he comes in
 // and stands in the world. 8. and 9. were wrong there; with them the hub was right on 2026-12-25, but he stayed behind in the
@@ -57,9 +57,19 @@
 //     that figure as it is ("Award Experience": everybody but player 2 is the first; gold: by the entry's tag data).
 // 13. Defeated. "Finalize Minion Defeat Sequence" takes the Skylander away and sets the entry's "respawning"; the game then waits
 //     for another figure. Player 3 comes in again (10.) as long as player 1 stands.
+// 14. The camera. It looks at the middle of a list of targets and goes back until the outermost is in the picture, for any
+//     number of them; "Activate/Deactivate Minion" adds the first and the second controller's (ops 228 to 254). Player 3's is
+//     added the same way, but under no player number: 1 and 2 are looked up as the first and the last player again and again.
+//     "Calc - Get Center of Mass" takes the middle of the first and the last target when these two weigh the same, whatever is
+//     between them: his weighs a little less and stands last, then all three count.
+// 15. His leash. Players 1 and 2 are held as ever, by each other only. Player 3 is held at player 1 with the camera control's
+//     own distances, by the entry's "immobilize", which "Minion - Check for Minion Appropriate Ground" acts on (it measures
+//     everybody but player 1 against player 1). When the others leave him behind, his camera target goes over to player 1, so
+//     the picture gets no wider than for two, and a few seconds later he is fetched (10.).
 //
 // All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -146,6 +156,8 @@ bool g_third_exits = false;       // "Portal - Exit Object" runs for player 3's 
 uint32_t g_third_asked_at = 0;    // the check "is this actor player 1's?" when the last one was about player 3's, else 0
 bool g_third_is_placed = false;   // the scripts look for a place for player 3
 bool g_last_is_third = false;     // for the one op that runs now
+enum class Aim { kNone, kReference, kNumber };
+Aim g_third_aims = Aim::kNone;    // player 3's camera target is being added: what of player 2's there is still to be kept away
 uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
 uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
 uint32_t g_scratch = 0;           // 32 guest bytes: values to hand over, then the two counted pointers below
@@ -305,6 +317,53 @@ bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
   return Is(base, a, kReference) && b && Named(base, b + 0x1C, list) && Named(base, a + 8, "portal control data");
 }
 
+// ---- The camera control -----------------------------------------------------------------------------------------------
+
+// A set's list, or 0.
+uint32_t SetList(uint8_t* base, uint32_t set) {
+  const uint32_t list = Is(base, set, kSet) ? Word(base, set + kSetList) : 0;
+  return Is(base, list, kList) ? list : 0;
+}
+
+// The struct behind the global reference "camera control data": always loaded data, at the same place in all five memory
+// pictures (ship, village, shop); its name is checked each time.
+uint32_t CameraControl(uint8_t* base) {
+  constexpr uint32_t kCameraControl = 0xB817CE7C;
+  if (!giantsrecomp::script::NameIs(base, kCameraControl + 8, "camera control data") || !Is(base, kCameraControl, kReference)) return 0;
+  const uint32_t control = Word(base, kCameraControl + 0x1C);
+  return Is(base, control, kStruct) ? control : 0;
+}
+
+// The leash's distances in metres, as the place the players are in has set them ("Camera - Tether - Set Properties"; feet, the
+// hold is 60 on the ship, 80 at the village's shop, 40 in it).
+struct Leash {
+  bool on = false;                                // read, and not switched off by a script
+  float slide = 0, hold = 0, warp = 0, up = 0;
+  float Out() const { return std::min(hold + 3.0f, warp); }  // further away he is out of the picture
+};
+const Leash& TheLeash(uint8_t* base) {
+  static Leash leash;
+  static uint32_t read_at = 0;
+  if (read_at && g_loops - read_at < 30) return leash;
+  read_at = g_loops ? g_loops : 1;
+  const uint32_t control = CameraControl(base);
+  const auto metres = [&](std::string_view name) { return float(Number(base, control, name)) * 0.3048f; };
+  leash.slide = metres("tether horiz dist slide");
+  leash.hold = metres("tether horiz dist");
+  leash.warp = metres("tether horiz dist warp");
+  leash.up = metres("warp vert dist ground");
+  leash.on = control && Number(base, control, "tether disabled") == 0 && leash.slide > 0 && leash.hold >= leash.slide &&
+             leash.warp >= leash.hold && leash.up > 0;
+  return leash;
+}
+
+// How far two actors are from each other, along the ground and up. An actor's place is at +0x3C, in metres, y up.
+void Apart(uint8_t* base, uint32_t a, uint32_t b, float& along, float& up) {
+  const auto place = [&](uint32_t actor, uint32_t k) { return rex::memory::load_and_swap<float>(base + actor + 0x3C + 4 * k); };
+  along = std::hypot(place(a, 0) - place(b, 0), place(a, 2) - place(b, 2));
+  up = std::fabs(place(a, 1) - place(b, 1));
+}
+
 // ---- 1. The third entry -----------------------------------------------------------------------------------------------
 
 // Whether the op is the players' loop: the op behind it (the script's ops lie one after the other, in both loops, as the
@@ -399,13 +458,14 @@ void LogPlayers(uint8_t* base) {
 
 // 10. Whether player 3 has to come in again. Asked while player 1 is on the field, so his place is worth something.
 bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
-  // The camera control's distances, in feet, as they stand in the Level_214 snapshot: "tether horiz dist warp" 120 and "warp
-  // vert dist ground" 150 (the leash itself holds players 1 and 2 at 60). An actor's place is in metres.
-  constexpr float kWarpAlong = 120 * 0.3048f, kWarpUp = 150 * 0.3048f;
-  // Two seconds too far away: a warp or a level's start is over by then. Ten without being on the field: "Init Minions in
+  // The leash warps player 2 at "tether horiz dist warp" and "warp vert dist ground". Players 1 and 2 cannot walk away from
+  // each other further than "tether horiz dist"; from player 3 they can, so he is fetched from there on, only later.
+  const Leash& leash = TheLeash(base);
+  // Two seconds too far away: a warp or a level's start is over by then. Five out of the picture: he may be running after
+  // them. Ten without being on the field: "Init Minions in
   // Level" lets everybody in within the first of them.
   // Three after a defeat: the falling and its sounds are over when "respawning" is set.
-  constexpr uint32_t kFar = 240, kGone = 1200, kFallen = 360, kTries = 3;
+  constexpr uint32_t kFar = 240, kOut = 600, kGone = 1200, kFallen = 360, kTries = 3;
   // The global "Cutscene State" (above 0: a scene runs), at the same place on the ship and in the village; its name is
   // checked each time. The game's leash does nothing in a scene either (its ops 10 to 47): scenes move the players about.
   constexpr uint32_t kCutscene = 0xB81A3810;
@@ -426,12 +486,9 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   const bool gone = fallen || Number(base, object, "entered") == 0;
   float along = 0.0f, up = 0.0f;
   const uint32_t to = Target(base, first, "minion"), from = Target(base, third, "minion");
-  if (!gone && to && from) {
-    const auto place = [&](uint32_t actor, uint32_t k) { return rex::memory::load_and_swap<float>(base + actor + 0x3C + 4 * k); };
-    along = std::hypot(place(to, 0) - place(from, 0), place(to, 2) - place(from, 2));
-    up = std::fabs(place(to, 1) - place(from, 1));
-  }
-  if (!gone && along < kWarpAlong && up < kWarpUp) {
+  if (!gone && to && from) Apart(base, to, from, along, up);
+  const bool far = leash.on && (along >= leash.warp || up >= leash.up);
+  if (!gone && !far && !(leash.on && along > leash.Out())) {
     fine = g_loops;
     tries = 0;
     return false;
@@ -448,7 +505,7 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
     fine = g_loops;
     return false;
   }
-  if (g_loops - fine < (fallen ? kFallen : gone ? kGone : kFar) || tries > kTries) return false;
+  if (g_loops - fine < (fallen ? kFallen : gone ? kGone : far ? kFar : kOut) || tries > kTries) return false;
   fine = g_loops;
   if (++tries > kTries) {
     REXLOG_WARN("Extra players: player 3 did not get back to the others in {} tries", kTries);
@@ -564,6 +621,91 @@ void KeepRecord(uint8_t* base) {
   if (Number(base, object, "entered") == 1) SetNumber(base, Field(base, object, "tag"), "rfid", kNoFigure);
 }
 
+// ---- 14. and 15. The camera and his leash -----------------------------------------------------------------------------------
+
+// Player 3's camera target: an actor of its own ("Camera - Generate Player Cam Target") that follows "target loc".
+uint32_t ThirdCamera(uint8_t* base) { return Field(base, Item(base, g_players, 2), "cam control data"); }
+
+// Before each turn of the players' loop, which moves every player's camera target a part of the way to its "target loc"
+// ("Camera - Update Player Cam Target"): so it glides over to player 1 while player 3 is out of the picture, and back.
+void AimCamera(PPCContext& ctx, uint8_t* base) {
+  static bool away = false;
+  const uint32_t third = Item(base, g_players, 2), camera = ThirdCamera(base);
+  const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
+  const uint32_t follows = Target(base, camera, "target loc");
+  if (!g_third_controller || !own || !other || !follows) return;
+  const Leash& leash = TheLeash(base);
+  float along = 0, up = 0;
+  Apart(base, own, other, along, up);
+  const bool gone = Number(base, third, "respawning") == 1;
+  // One metre between out and in, or a player at the edge would pull the picture back and forth.
+  const float limit = leash.Out() - (away ? 1.0f : 0.0f);
+  const bool out = gone || (leash.on && (along > limit || up > leash.hold));
+  const uint32_t to = out ? other : own;
+  if (out != away) REXLOG_INFO("Extra players: the camera {} player 3", out ? "lets go of" : "follows");
+  away = out;
+  if (follows != to) Call(sub_82187250, ctx, base, Field(base, camera, "target loc") + 0x1C, to);
+}
+
+// The leash's macro runs ten times a second, and past its own tests: no arena, not switched off, no scene.
+void HoldThird(uint8_t* base) {
+  const uint32_t third = Item(base, g_players, 2);
+  const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
+  const Leash& leash = TheLeash(base);
+  if (!own || !other || !leash.on) return;
+  float along = 0, up = 0;
+  Apart(base, own, other, along, up);
+  const bool held = Number(base, third, "immobilize") > 0;
+  // Held at "tether horiz dist", free below "slide", as players 1 and 2. While he is held, the ground macro lets him walk only
+  // where he gets nearer to player 1, and slide around him.
+  if (held ? along >= leash.slide : along < leash.hold) return;
+  SetNumber(base, third, "immobilize", held ? 0 : 1);
+  REXLOG_INFO("Extra players: player 3 is {} {:.1f} from player 1", held ? "free again" : "held", along);
+}
+
+// "Camera - Tether - Update" asks for "cam control.tether" (its op 56).
+bool IsTether(uint8_t* base, uint32_t path) {
+  if (Count(base, path) != 2) return false;
+  const uint32_t a = Item(base, path, 0), b = Item(base, path, 1);
+  return a && b && Named(base, b + 0x1C, "tether") && Named(base, a + 0x1C, "cam control");
+}
+
+// The new entry in "cam target defs" has player 2's number for a moment: "Camera - System - Update Cam Targets", the next one to
+// walk a list, would put player 2's target into it.
+void NumberCamera(uint8_t* base) {
+  const uint32_t defs = SetList(base, Field(base, CameraControl(base), "cam target defs"));
+  const uint32_t target = Target(base, ThirdCamera(base), "cam target");
+  for (uint32_t i = 0; target && i < Count(base, defs); ++i) {
+    const uint32_t def = Item(base, defs, i);
+    if (Target(base, def, "target") != target) continue;
+    SetNumber(base, def, "player number", 0);
+    g_third_aims = Aim::kNone;
+    REXLOG_INFO("Extra players: the camera has {} targets, player 3's is one", Count(base, defs));
+    return;
+  }
+}
+
+// A camera is about to look for the middle of its targets ("Update Look At Position", op 9: "game cam info" is set).
+void WeighCamera(uint8_t* base, uint32_t info) {
+  constexpr uint32_t kOne = 0x3F800000, kLess = 0x3F7FBE77;  // 1 and 0.999, as floats
+  const uint32_t list = SetList(base, Field(base, info, "New Actor and Mass Set"));
+  const uint32_t target = Target(base, ThirdCamera(base), "cam target");
+  const uint32_t count = Count(base, list);
+  if (!target || count < 2 || count > 32) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t item = Item(base, list, i);
+    if (Target(base, item, "actor") != target) continue;
+    const uint32_t mass = Field(base, item, "mass");
+    if (Is(base, mass, kNumber) && Word(base, mass + 0x20) == kOne) SetWord(base, mass + 0x20, kLess);
+    if (i + 1 < count) {  // the list's two pointers change places, nothing is counted
+      const uint32_t items = Word(base, list + 0x14);
+      SetWord(base, items + 4 * i, Word(base, items + 4 * (count - 1)));
+      SetWord(base, items + 4 * (count - 1), item);
+    }
+    return;
+  }
+}
+
 // ---- 9. A place of his own ----------------------------------------------------------------------------------------------
 
 // Whether the loop tries places around an actor: "loop value (8)", and one of the next ops sets the angle to 45 times this
@@ -625,6 +767,7 @@ REX_HOOK_RAW(sub_821E2530) {
   }
   ++g_loops;
   g_third_enters = g_third_exits = g_third_is_placed = false;
+  g_third_aims = Aim::kNone;
   g_third_asked_at = 0;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
@@ -635,6 +778,7 @@ REX_HOOK_RAW(sub_821E2530) {
   static bool told = false;
   if (g_players) {
     KeepRecord(base);
+    AimCamera(ctx, base);
     LogPlayers(base);
   } else if (!told && !ListOf(base, list, "Player Joined Data")) {
     told = true;  // without this line a run could not tell "no list" from "nobody joined"
@@ -741,6 +885,24 @@ bool WithThirdController(GuestFunction function, PPCContext& ctx, uint8_t* base)
 REX_HOOK_RAW(sub_821D7948) {
   if (!On() || !g_third_controller) return __imp__sub_821D7948(ctx, base);
   const uint32_t op = ctx.r3.u32, left = Word(base, op + 0x1C), right = Word(base, op + 0x24);
+  if (IsTether(base, left)) HoldThird(base);
+  // 14. The first "is it the second controller's?" has player 2's actor reference behind it, then its camera target (op 242).
+  if (const uint32_t next = op + kCheckSize; g_third_enters && Word(base, next) == kSetReference &&
+                                             IsSecondController(base, right) && SecondActor(base, Word(base, next + 0x1C))) {
+    const uint32_t position = Word(base, kScriptPosition);
+    const bool can = SetList(base, Field(base, CameraControl(base), "cam target defs")) != 0;
+    if (can) {
+      WithThirdController(__imp__sub_821D7948, ctx, base);
+    } else {
+      __imp__sub_821D7948(ctx, base);
+    }
+    if (can && Word(base, kScriptPosition) == position) {
+      g_third_aims = Aim::kReference;
+    } else {
+      REXLOG_WARN("Extra players: player 3 did not get a camera target");
+    }
+    return;
+  }
   // 11. "Else, is it the second controller's?", asked twice for the Skylander that is made; the one with a "find subset" behind
   // it gives out player 2's targeting set (op 414).
   if (g_third_enters && Word(base, op + kCheckSize) == kFindSubset && IsSecondController(base, right)) {
@@ -815,6 +977,12 @@ REX_HOOK_RAW(sub_821D8408) {
     return;
   }
 
+  if (g_third_controller && PathIs(base, target, "game cam info")) {
+    __imp__sub_821D8408(ctx, base);
+    WeighCamera(base, ObjectAt(ctx, base, target));
+    return;
+  }
+
   // 8. The "else" right behind "is this actor player 1's?" (sub_821D7948 above; 0xB0 and 0x70 behind it in the two scripts)
   // takes the second controller. Scripts that ask the same for other reasons have no such op there.
   if (g_third_asked_at && op - g_third_asked_at < 0x100 && IsSecondController(base, source)) {
@@ -846,6 +1014,10 @@ REX_HOOK_RAW(sub_821D8408) {
     return WithThirdActor(ctx, base, second);
   }
   if (SecondActor(base, target)) {
+    if (g_third_aims == Aim::kReference) {  // op 243: the reference stays player 2's, player 3's actor is known since op 192
+      g_third_aims = Aim::kNumber;
+      return;
+    }
     Keep(ctx, base, kActorSlot, 0);
     return;
   }
@@ -872,6 +1044,7 @@ REX_HOOK_RAW(sub_821D8408) {
 // third item is there: the list's room is at +0xC, four in the snapshots and checked here. With less, or with the copy
 // still in the list, nothing is done.
 REX_HOOK_RAW(sub_821D5468) {
+  if (g_third_aims == Aim::kNumber) NumberCamera(base);
   const uint32_t object = On() && g_players ? Kept(base, kObjectSlot) : 0;
   const uint32_t path = object ? Word(base, ctx.r3.u32 + 0x20) : 0;
   if (!object || !PortalControlPathIs(base, path, "loaded objects") || Number(base, object, "entered") != 1) {
