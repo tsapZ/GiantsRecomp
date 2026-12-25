@@ -157,6 +157,7 @@ uint32_t g_third_asked_at = 0;    // the check "is this actor player 1's?" when 
 bool g_third_is_placed = false;   // the scripts look for a place for player 3
 bool g_last_is_third = false;     // for the one op that runs now
 enum class Aim { kNone, kReference, kNumber };
+uint32_t g_third_held = 0;        // since which loop his leash holds him, 0: it does not; moved on while its macro runs
 Aim g_third_aims = Aim::kNone;    // player 3's camera target is being added: what of player 2's there is still to be kept away
 uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
 uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
@@ -462,9 +463,8 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   // each other further than "tether horiz dist"; from player 3 they can, so he is fetched from there on, only later.
   const Leash& leash = TheLeash(base);
   // Two seconds too far away: a warp or a level's start is over by then. Five out of the picture: he may be running after
-  // them. Ten without being on the field: "Init Minions in
-  // Level" lets everybody in within the first of them.
-  // Three after a defeat: the falling and its sounds are over when "respawning" is set.
+  // them. Ten without being on the field: "Init Minions in Level" lets everybody in within the first of them. Three after a
+  // defeat: the falling and its sounds are over when "respawning" is set.
   constexpr uint32_t kFar = 240, kOut = 600, kGone = 1200, kFallen = 360, kTries = 3;
   // The global "Cutscene State" (above 0: a scene runs), at the same place on the ship and in the village; its name is
   // checked each time. The game's leash does nothing in a scene either (its ops 10 to 47): scenes move the players about.
@@ -610,7 +610,7 @@ void KeepRecord(uint8_t* base) {
   constexpr uint32_t kNumberType = 0x1C;
   constexpr int32_t kNoFigure = 0x7FFFFFFF;  // a toy's serial number is compared with it, nothing is looked up by it
   const uint32_t object = Kept(base, kObjectSlot);
-  if (!g_third_controller || !object || !Kept(base, kActorSlot)) return;
+  if (!g_third_controller || !object) return;  // not only while he has an actor: a defeat stores its zero as that one goes
   const uint32_t first = Item(base, g_players, 0);
   const uint32_t live = Target(base, first, "hp"), stored = Target(base, Target(base, first, "minion description"), "hp");
   if (Target(base, first, "minion") && live != stored && Is(base, live, kNumber) && Is(base, stored, kNumber) &&
@@ -634,6 +634,12 @@ void AimCamera(PPCContext& ctx, uint8_t* base) {
   const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
   const uint32_t follows = Target(base, camera, "target loc");
   if (!g_third_controller || !own || !other || !follows) return;
+  // A scene, an arena or another level: the leash's macro no longer runs, so it does not free him either.
+  if (g_third_held && g_loops - g_third_held > 120) {
+    g_third_held = 0;
+    SetNumber(base, third, "immobilize", 0);
+    REXLOG_INFO("Extra players: player 3 is free again, the leash is off");
+  }
   const Leash& leash = TheLeash(base);
   float along = 0, up = 0;
   Apart(base, own, other, along, up);
@@ -655,11 +661,13 @@ void HoldThird(uint8_t* base) {
   if (!own || !other || !leash.on) return;
   float along = 0, up = 0;
   Apart(base, own, other, along, up);
-  const bool held = Number(base, third, "immobilize") > 0;
+  const bool held = g_third_held != 0;
+  if (held) g_third_held = g_loops + 1;
   // Held at "tether horiz dist", free below "slide", as players 1 and 2. While he is held, the ground macro lets him walk only
   // where he gets nearer to player 1, and slide around him.
   if (held ? along >= leash.slide : along < leash.hold) return;
   SetNumber(base, third, "immobilize", held ? 0 : 1);
+  g_third_held = held ? 0 : g_loops + 1;
   REXLOG_INFO("Extra players: player 3 is {} {:.1f} from player 1", held ? "free again" : "held", along);
 }
 
