@@ -21,7 +21,8 @@
 // - SellerReference sees each `dialogue scratch.status data.activator` being set: the structure it is in, and by whom.
 // - sub_821E2438, the scripts' check of a value, is not asked for `status.activated` while the copy's own script runs: the
 //   answer is always no (the op skips the next +0x1A ops, as the game's does), so the script never gets to Auric's shop.
-//   When the structure is the one that was pressed last, that was the press. Auric's own check is untouched.
+//   The game's check still runs first, and when it turns to yes the button was his: the `activator` set at the same time is
+//   then known as his, and every later press into it is one on him. Auric's own check is untouched.
 //
 // `activated` stays 1 until everybody has left the button's range, which only the script would read; the loop shows the
 // button again a second after a press either way. Nothing of the game's is written but the new actor's turn and scene.
@@ -48,7 +49,6 @@ REXCVAR_DECLARE(bool, run_seller);  // the library's (portal_rex/run_rules.cpp)
 extern "C" void __imp__sub_821E2438(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821CAD98(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_821CA8B8(PPCContext& __restrict ctx, uint8_t* base);  // copy(actor, place, turn) -> the new actor
-extern "C" void sub_821DFCE8(PPCContext& __restrict ctx, uint8_t* base);  // resolve(out, path, items left out, 0)
 
 namespace giantsrecomp {
 namespace {
@@ -77,8 +77,6 @@ constexpr std::array<const char*, 2> kSkylanderName = {"Minion - Player 1", "Min
 
 // How many ops the running script skips (sub_821E2438 and all the others add to it).
 constexpr uint32_t kSkipOps = 0x82671E24;
-// Where the last resolved path ended up (sub_821E1168 reads it for a path it can't take the result of).
-constexpr uint32_t kResolved = 0x826718C0;
 
 // From Auric towards the player and to the side, so that he doesn't stand in front of the real one's counter.
 constexpr float kTowards = 3.0f, kAside = 4.0f;
@@ -97,7 +95,12 @@ bool g_watch = false;    // in the hub, with the setting on or the seller there
 bool g_seen = false;     // his update has run
 bool g_lost = false;     // the game took the last one away: the library has him made again
 bool g_running = false;  // it runs now
-uint32_t g_pressed_in = 0, g_pressed_by = 0;  // the last press: the status structure and the Skylander
+uint32_t g_pressed_in = 0, g_pressed_by = 0;  // the last press: the variable `activator` it was put into and the Skylander
+int g_press_checks = 0;                       // how often the seller's script has asked since then
+uint32_t g_own_activator = 0;                 // the seller's own `activator`, known from his first press
+bool g_active = false;                        // the last answer of his `status.activated > 0`
+int g_rose = 0;                               // it turned to yes this many checks ago or less
+constexpr int kTogether = 3;                  // checks within which `activated` and `activator` are one press
 
 uint32_t Load(uint8_t* base, uint32_t at) { return rex::memory::load_and_swap<uint32_t>(base + at); }
 void Store(uint8_t* base, uint32_t at, uint32_t v) { rex::memory::store_and_swap<uint32_t>(base + at, v); }
@@ -189,6 +192,9 @@ void MakeSeller(PPCContext& ctx, uint8_t* base, uint32_t model, uint32_t skyland
   g_copy = made;
   g_name = Load(base, made + kName);
   g_seen = g_lost = false;
+  g_own_activator = g_pressed_in = 0;  // a new one has a structure of his own
+  g_active = false;
+  g_rose = 0;
   REXLOG_INFO("Seller: placed at {:.2f} {:.2f} {:.2f} (Auric at {:.2f} {:.2f} {:.2f}, turn {:.0f})", at[0], at[1], at[2], x, y,
               z, turn);
 }
@@ -219,28 +225,26 @@ void TalkedTo(uint32_t player) {
   if (answer.open) skylanders::run::OpenShopPage(player, answer.visit);
 }
 
-// The seller's script asks whether his button was pressed (`op`).
-void Asked(PPCContext& ctx, uint8_t* base, uint32_t op) {
+// The seller's script asks whether his button was pressed; `yes`: the game's own answer.
+void Asked(uint8_t* base, bool yes) {
+  if (yes && !g_active) g_rose = kTogether;
+  g_active = yes;
+  const bool rose = g_rose > 0;
+  if (g_rose > 0) --g_rose;
   if (!g_pressed_in) return;
-  uint32_t status = 0, resolved = 0;
-  {
-    // The path without its last item, as the scripts' set-value op resolves it: the status structure.
-    GuestCall call(ctx);
-    const uint32_t out = call.scratch();
-    Store(base, out, 0);
-    ctx.r3.u64 = out;
-    ctx.r4.u64 = Load(base, op + 0x1C);
-    ctx.r5.u64 = 1;
-    ctx.r6.u64 = 0;
-    sub_821DFCE8(ctx, base);
-    if (ctx.r3.u32) status = Load(base, out), resolved = Load(base, kResolved);
+  if (rose && g_own_activator != g_pressed_in) {
+    g_own_activator = g_pressed_in;
+    REXLOG_INFO("Seller: his own button is known ({:08X})", g_own_activator);
   }
-  const uint32_t pressed_in = g_pressed_in, by = g_pressed_by;
-  g_pressed_in = 0;
-  if (pressed_in != status && pressed_in != resolved) {
-    REXLOG_INFO("Seller: a press on another character ({:08X}, the seller's is {:08X})", pressed_in, status);
+  if (g_pressed_in != g_own_activator) {
+    if (++g_press_checks < kTogether) return;
+    REXLOG_INFO("Seller: a press on another character ({:08X}, the seller's is {:08X})", g_pressed_in, g_own_activator);
+    g_pressed_in = 0;
     return;
   }
+  const uint32_t by = g_pressed_by;
+  g_pressed_in = 0;
+  g_rose = 0;
   for (uint32_t player = 0; player < kSkylander.size(); ++player) {
     if (by && by == Skylander(base, player)) {
       TalkedTo(player);
@@ -349,6 +353,7 @@ void SellerReference(uint8_t* base, uint32_t where, uint32_t source, uint32_t op
   if (!g_copy || !source || !PathIs(base, op, kActivator)) return;
   g_pressed_in = where;
   g_pressed_by = source;
+  g_press_checks = 0;
 }
 
 }  // namespace giantsrecomp
@@ -369,6 +374,8 @@ REX_HOOK_RAW(sub_821E2438) {
     __imp__sub_821E2438(ctx, base);
     return;
   }
-  Asked(ctx, base, op);
-  Store(base, kSkipOps, Load(base, kSkipOps) + rex::memory::load_and_swap<uint16_t>(base + op + 0x1A));
+  const uint32_t before = Load(base, kSkipOps);
+  __imp__sub_821E2438(ctx, base);
+  Asked(base, Load(base, kSkipOps) == before);  // the game's no is that it skips the ops of a yes
+  Store(base, kSkipOps, before + rex::memory::load_and_swap<uint16_t>(base + op + 0x1A));
 }
