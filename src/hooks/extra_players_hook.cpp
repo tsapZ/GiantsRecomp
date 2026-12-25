@@ -9,7 +9,7 @@
 // swapped while he plays (his copy is made from what that figure loaded). His Skylander gets no targeting set either
 // ("Activate/Deactivate Minion" hands those out for the first and second controller only). First run 2026-12-24: he comes in
 // and stands in the world. 8. and 9. were wrong there; with them the hub was right on 2026-12-25, but he stayed behind in the
-// next two levels (10., not run yet).
+// next two levels; 10. ran the same day.
 //
 // How the scripts work here (Alchemy script objects; read 2026-12-24 in the recompiled code and Level_214 snapshots):
 //  - An op has its left side's path at +0x1C and its right side at +0x20 or +0x24. A path or list has its count at +8 and
@@ -102,6 +102,7 @@ using GuestFunction = void (*)(PPCContext& __restrict, uint8_t*);
 
 constexpr uint32_t kStruct = 0x820E1038, kNumber = 0x820DF500, kReference = 0x820DF750, kActorReference = 0x820DF7C0;
 constexpr uint32_t kList = 0x820DF480;        // ScriptSetList
+constexpr uint32_t kSet = 0x820DF2A8, kSetList = 0x18;  // ScriptSet, a named set of the scripts, and where its list is
 constexpr uint32_t kSetReference = 0x820DF988;
 constexpr uint32_t kSetValue = 0x820E1178;      // its right side, an expression (kExpression) lying in the op, at +0x20
 constexpr uint32_t kFindVariable = 0x820DFB68;  // its name at +0x24
@@ -421,6 +422,28 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   return true;
 }
 
+// "Portal - Enter Object" (op 118) looks for a place around the first of the set "Minions", the actors on the field. That can be
+// player 3's own old Skylander, which "Activate/Deactivate Minion" takes out only later (op 43; the ones behind it move up, op
+// 163 adds the new one at the end). Run of 2026-12-25: left behind by a level, he came in at his old place, and only the second
+// time beside player 2. So player 1's actor changes places with his. The set is in always loaded data, at the same place in all
+// five memory pictures; it is asked for its name each time. Swapping two of its items leaves every reference counted right.
+void NotAroundHimself(uint8_t* base) {
+  constexpr uint32_t kMinions = 0xB81ACF24;
+  if (!giantsrecomp::script::NameIs(base, kMinions + 8, "Minions") || !Is(base, kMinions, kSet)) return;
+  const uint32_t list = Word(base, kMinions + kSetList), old = Kept(base, kActorSlot);
+  const uint32_t count = Is(base, list, kList) ? Count(base, list) : 0;
+  if (!old || count < 2 || count > 8 || Item(base, list, 0) != old) return;
+  const uint32_t first = Target(base, Item(base, g_players, 0), "minion");
+  uint32_t with = count - 1;
+  for (uint32_t i = 1; i < count; ++i) {
+    if (Item(base, list, i) == first) with = i;
+  }
+  const uint32_t items = Word(base, list + 0x14);
+  SetWord(base, items, Word(base, items + 4 * with));
+  SetWord(base, items + 4 * with, old);
+  REXLOG_INFO("Extra players: player 3's old actor was the first on the field, {:08X} is now", Word(base, items));
+}
+
 // Called when the portal's scripts look for loaded objects that changed ("In Game - Logic - 0 - Need to Enter Object": they
 // then run "Portal - Enter Object" for each with an object info and without "no entry", and clear "changed").
 void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
@@ -452,6 +475,7 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   // Joined and without a Skylander; or with one that has to be made again. Then the old object, let go by the entry's "loaded
   // data" when the new one enters and by kObjectSlot below, is gone with its last reference.
   if (has && !ComesAgain(base, first, third)) return;
+  NotAroundHimself(base);
   const uint32_t copy = Grow(ctx, base, objects);
   if (!copy) return;
   // The object info has the actor to clone ("spawned object", not player 1's own actor) and the Skylander's data, the tag
