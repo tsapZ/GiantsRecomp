@@ -71,10 +71,9 @@ constexpr uint32_t kGone = 3;              // from this state on
 constexpr uint32_t kTemplate = 5;          // never plays, only gets copied
 constexpr uint32_t kNoValue = 0x82305CB0;  // the game's own `li r3,0; blr`
 
-// The scripts' references "Minion - Player 1" and "- Player 2", the Skylanders on the field: in the data that is loaded once
-// at the start, at the same address in both snapshots. Only used while they are what they should be (Skylander). Read only.
-constexpr std::array<uint32_t, 2> kSkylander = {0xB81CC660, 0xB81CC738};
-constexpr std::array<const char*, 2> kSkylanderName = {"Minion - Player 1", "Minion - Player 2"};
+// The scripts' references to the Skylanders on the field: in the data that is loaded once at the start. Read only.
+script::Named g_skylander[] = {{kActorReference, "Minion - Player 1"}, {kActorReference, "Minion - Player 2"}};
+uint32_t g_frames_to_look = 0;  // until they are looked for again (frames, no clock: two linked copies do the same)
 
 // How many ops the running script skips (sub_821E2438 and all the others add to it).
 constexpr uint32_t kSkipOps = 0x82671E24;
@@ -127,12 +126,8 @@ bool InReach(uint8_t* base, uint32_t model, uint32_t skylander) {
 
 // A player's Skylander on the field, 0 for none.
 uint32_t Skylander(uint8_t* base, size_t player) {
-  const uint32_t reference = kSkylander[player];
-  if (!Readable(base, reference, 0x20) || Load(base, reference) != kActorReference ||
-      !NameIs(base, reference + kName, kSkylanderName[player])) {
-    return 0;
-  }
-  const uint32_t actor = Load(base, reference + 0x1C);
+  if (!g_skylander[player].Valid(base)) return 0;
+  const uint32_t actor = Load(base, g_skylander[player].at + 0x1C);
   return actor && Plays(base, actor) ? actor : 0;
 }
 
@@ -250,7 +245,7 @@ bool Asked(uint8_t* base, bool yes) {
   const uint32_t by = g_pressed_by;
   g_pressed_in = 0;
   g_rose = 0;
-  for (uint32_t player = 0; player < kSkylander.size(); ++player) {
+  for (uint32_t player = 0; player < std::size(g_skylander); ++player) {
     if (by && by == Skylander(base, player)) return TalkedTo(base, player);
   }
   REXLOG_WARN("Seller: talked to by {:08X}, which is no player's Skylander", by);
@@ -290,6 +285,14 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   }
   g_watch = g_copy || REXCVAR_GET(run_seller);
   if (!g_watch) return;
+  if (g_frames_to_look) {
+    --g_frames_to_look;
+  } else if (!g_skylander[0].Valid(base) || !g_skylander[1].Valid(base)) {
+    g_frames_to_look = 600;
+    if (script::FindNamed(base, g_skylander)) {
+      REXLOG_INFO("Seller: the players' Skylanders are told at {:08X} and {:08X}", g_skylander[0].at, g_skylander[1].at);
+    }
+  }
   StoreFrame(base, true);
   skylanders::run::SellerSight sight;
   const uint32_t first = Skylander(base, 0);
