@@ -10,9 +10,9 @@
 //   the first macro (the cutscene's) to the find op, so the menu opens at once and nothing of Auric's story is written.
 // - The list of items, `StoreStrings`, was given to the real Auric by the level, in the list of variables at +0x18 of an actor.
 //   The seller has none: for the find op alone he shows the real one's.
-// - `Store UI - Define Store UI` goes through the items the menu has loaded, uses each one's check macro and then asks
-//   `check unavailable > 0` before it makes a card. There the first ones that fit become the run's (name, text, price, picture, and
-//   no macro on purchase), and all others are unavailable.
+// - `Store UI - Define Store UI` goes through the items the menu has loaded: `check reference store item scr.item check macro`, that
+//   macro, `check unavailable > 0`, the card. At the first of them the items that fit become the run's (name, text, price, picture,
+//   and no macro on purchase) and go on to their card, all others go on as unavailable ones do.
 // - The purse is the toy's: `Save - Get/Set Minion Save Val` with the parameter "pp_Money". A get answers the run's coins. The only
 //   set while the menu is open is `Store Menu UI Internal - Buy Confirm Reduce Money`, with the money less the price: that is the
 //   purchase (run::Buy), and the macro is left before it writes anything to the toy. The game then makes the menu again from the same
@@ -69,7 +69,9 @@ constexpr uint32_t kList = 0x82671B1C, kPosition = 0x82671E24;  // of the runnin
 constexpr uint32_t kFrame = 0x826718EC;                         // the running macro's own variables, their list at +0x14
 constexpr uint32_t kPathAt = 0x82671AAC;                        // the step of the path that is being followed, 0: none
 constexpr uint32_t kSkip = 0x1A;                                // of an op: how many ops it leaves out
-constexpr uint32_t kFindOp = 0x820DFB68, kUseOp = 0x820E0028, kParameterOp = 0x820DFFB0, kLocalOp = 0x820DFA78;  // vtables
+constexpr uint32_t kFindOp = 0x820DFB68, kUseOp = 0x820E0028, kParameterOp = 0x820DFFB0, kLocalOp = 0x820DFA78,
+                   kCheckOp = 0x820E1448;                       // vtables
+constexpr uint32_t kFromParameters = 20;                        // from the save macro's first parameter to its last check, in ops
 constexpr uint32_t kOpName = 0x1C, kOpSlot = 0x28;              // of a parameter's and a local variable's op
 constexpr uint32_t kName = 0x08, kType = 0x1C, kNumber = 0x20, kTarget = 0x1C;  // of a variable
 constexpr uint32_t kActor = 0x820D83B0, kActorVariables = 0x18;
@@ -144,7 +146,7 @@ uint32_t ParameterNamed(PPCContext& ctx, uint8_t* base, const Ops& ops, uint32_t
 
 // What an op's path is, when it is a single step with one of these names. Kept per op, with its path to tell another level's op at
 // the same address from it.
-enum class Asks : uint8_t { kOther, kUnavailable, kSet, kVal, kItem };
+enum class Asks : uint8_t { kOther, kHasCheck, kSet, kVal, kItem };
 Asks PathOf(uint8_t* base, uint32_t op) {
   struct Seen {
     uint32_t path;
@@ -154,9 +156,15 @@ Asks PathOf(uint8_t* base, uint32_t op) {
   const uint32_t path = Load(base, op + 0x1C);
   if (const auto it = seen.find(op); it != seen.end() && it->second.path == path) return it->second.asks;
   Asks asks = Asks::kOther;
-  if (Readable(base, path, 0x18) && Load(base, path + 8) == 1) {
+  const uint32_t steps = Readable(base, path, 0x18) ? Load(base, path + 8) : 0;
+  if (steps == 2) {
+    const uint32_t first = StackItem(base, op + 0x1C, 0), second = StackItem(base, op + 0x1C, 1);
+    if (Readable(base, first, 0x2C) && Load(base, first) == kLocalOp && NameIs(base, first + kOpName, "store item scr") &&
+        Readable(base, second, 0x2C) && NameIs(base, second + kOpName, "item check macro")) {
+      asks = Asks::kHasCheck;
+    }
+  } else if (steps == 1) {
     if (const uint32_t step = StackItem(base, op + 0x1C, 0); step && Readable(base, step, 0x2C)) {
-      if (NameIs(base, step + kOpName, "unavailable")) asks = Asks::kUnavailable;
       if (NameIs(base, step + kOpName, "set")) asks = Asks::kSet;
       if (NameIs(base, step + kOpName, "val")) asks = Asks::kVal;
       if (NameIs(base, step + kOpName, "store item def") && Load(base, step) == kLocalOp) asks = Asks::kItem;
@@ -170,6 +178,16 @@ Asks PathOf(uint8_t* base, uint32_t op) {
 bool UsesMacro(uint8_t* base, uint32_t op, const char* name) {
   const uint32_t macro = script::LastItem(base, op + 0x1C);
   return macro && NameIs(base, macro + kName, name);
+}
+
+// What the running macro's own variable stands for, the first step of `op`'s path.
+uint32_t LocalTarget(uint8_t* base, uint32_t op) {
+  const uint32_t step = StackItem(base, op + 0x1C, 0), frame = Load(base, kFrame);
+  if (!Readable(base, step, 0x2C) || !Readable(base, frame, 0x18)) return 0;
+  const uint32_t slot = Load(base, step + kOpSlot), variables = Load(base, frame + 0x14);
+  if (slot > 255 || !Readable(base, variables + 4 * slot, 4)) return 0;
+  const uint32_t variable = Load(base, variables + 4 * slot);
+  return Readable(base, variable, 0x20) ? Load(base, variable + kTarget) : 0;
 }
 
 // The list of variables of the actor who has the shop's items, 0 for none.
@@ -277,8 +295,8 @@ uint32_t Text(uint8_t* base, uint32_t model, size_t which, std::string_view text
 bool Dress(uint8_t* base, uint32_t item, size_t ware) {
   const uint32_t name = Member(base, item, "name"), text = Member(base, item, "description"), cost = Member(base, item, "cost"),
                  icon = Member(base, item, "icon"), image = Member(base, item, "image"),
-                 bought = Member(base, item, "item purchase macro");
-  if (!name || !text || !cost || !icon || !bought || (image && Load(base, image + kTarget))) return false;
+                 bought = Member(base, item, "item purchase macro"), check = Member(base, item, "item check macro");
+  if (!name || !text || !cost || !icon || !bought || !check || (image && Load(base, image + kTarget))) return false;
   const uint32_t name_text = Load(base, name + kTarget), more_text = Load(base, text + kTarget);
   if (!Readable(base, name_text, kTextSize) || Load(base, name_text) != kText || !Readable(base, more_text, kTextSize) ||
       Load(base, more_text) != kText) {
@@ -308,6 +326,7 @@ bool Dress(uint8_t* base, uint32_t item, size_t ware) {
   change(text + kTarget, Text(base, more_text, 2 * ware + 1, line));
   change(cost + kNumber, skylanders::portal::run::kShopPrice);
   change(bought + kTarget, 0);
+  change(check + kTarget, 0);
   if (g_pictures.size() > ware && g_pictures[ware].valid()) {
     static std::array<Picture, 2> pictures;
     pictures = g_pictures[ware].get();
@@ -423,6 +442,8 @@ void StoreFrame(uint8_t* base, bool hub) {
   if (g_offers.empty() && now - g_since > std::chrono::seconds(20)) Close(base, "it did not open");
 }
 
+uint32_t StoreVisitor() { return g_step == Step::kClosed ? 0 : 1u << g_player; }
+
 bool StoreUses(uint8_t* base, uint32_t op) {
   if (g_step == Step::kClosed) return false;
   if (g_step == Step::kOpen) {
@@ -453,18 +474,12 @@ bool StoreUses(uint8_t* base, uint32_t op) {
 void StoreChecked(PPCContext& ctx, uint8_t* base, uint32_t op, uint32_t before) {
   if (g_step != Step::kOpen) return;
   const Asks asks = PathOf(base, op);
-  if (asks == Asks::kOther || asks == Asks::kItem) return;
+  if (asks != Asks::kSet && asks != Asks::kVal) return;
   const Ops ops = Running(base);
   if (!before || OpAt(base, ops, before - 1) != op) return;
-  const uint32_t yes = before, no = before + rex::memory::load_and_swap<uint16_t>(base + op + kSkip);
-  if (asks == Asks::kUnavailable) {
-    const uint32_t item = ParameterNamed(ctx, base, ops, before > 8 ? before - 8 : 0, before, "item def");
-    if (!item) return;
-    const uint32_t which = Load(base, item + kTarget);
-    Store(base, kPosition, Shown(base, which) ? no : yes);
-    return;
-  }
-  const uint32_t about = ParameterNamed(ctx, base, ops, 0, 12, "save param info");
+  const uint32_t yes = before;
+  // The macro's own parameters stand right before: all macros of a level share one long list.
+  const uint32_t about = ParameterNamed(ctx, base, ops, before > kFromParameters ? before - kFromParameters : 0, before, "save param info");
   if (!about || !Readable(base, Load(base, about + kTarget), 0xC) || !NameIs(base, Load(base, about + kTarget) + kName, "pp_Money")) return;
   if (asks == Asks::kSet) {
     if (Load(base, kPosition) != yes) return;  // it is to be written
@@ -500,20 +515,33 @@ REX_HOOK_RAW(sub_821D68E0) {
               skylanders::run::CurrentChoices().coins);
 }
 
-// The menu's scripts look at an item before they work with it (`check reference store item def`): the last one before the money
-// goes is the one that is bought.
+// The scripts' check of a reference. The menu's scripts look at an item before they work with it (`store item def`): the last one
+// before the money goes is the one that is bought. And where the menu's cards are made it is decided here who gets one.
 REX_HOOK_RAW(sub_821D7948) {
   using namespace giantsrecomp;
-  if (g_step == Step::kOpen && PathOf(base, ctx.r3.u32) == Asks::kItem) {
-    const uint32_t step = StackItem(base, ctx.r3.u32 + 0x1C, 0), frame = Load(base, kFrame);
-    const uint32_t slot = Load(base, step + kOpSlot);
-    if (slot < 256 && Readable(base, frame, 0x18)) {
-      const uint32_t variables = Load(base, frame + 0x14);
-      const uint32_t variable = Readable(base, variables + 4 * slot, 4) ? Load(base, variables + 4 * slot) : 0;
-      if (Readable(base, variable, 0x20)) {
-        if (const uint32_t item = Load(base, variable + kTarget)) g_chosen = item;
-      }
+  const uint32_t op = ctx.r3.u32;
+  const Asks asks = g_step == Step::kOpen ? PathOf(base, op) : Asks::kOther;
+  if (asks == Asks::kItem) {
+    if (const uint32_t item = LocalTarget(base, op)) g_chosen = item;
+  }
+  if (asks != Asks::kHasCheck) return __imp__sub_821D7948(ctx, base);
+  const uint32_t item = LocalTarget(base, op), before = Load(base, kPosition);
+  const bool shown = item && Shown(base, item);
+  __imp__sub_821D7948(ctx, base);
+  const Ops ops = Running(base);
+  if (!before || OpAt(base, ops, before - 1) != op) return;
+  const uint32_t card = before + rex::memory::load_and_swap<uint16_t>(base + op + kSkip);  // as for an item without a check macro
+  if (shown) {
+    Store(base, kPosition, card);
+    return;
+  }
+  // As after a check macro that says so: the op behind `check unavailable > 0`.
+  for (uint32_t k = before; k < card; ++k) {
+    const uint32_t check = OpAt(base, ops, k), step = Readable(base, check, 0x24) ? StackItem(base, check + 0x1C, 0) : 0;
+    if (step && Load(base, check) == kCheckOp && Readable(base, step, 0x2C) && NameIs(base, step + kOpName, "unavailable")) {
+      Store(base, kPosition, k + 1);
+      return;
     }
   }
-  __imp__sub_821D7948(ctx, base);
+  REXLOG_WARN("Shop: an item that isn't the run's stays in the menu ({:08X})", item);
 }

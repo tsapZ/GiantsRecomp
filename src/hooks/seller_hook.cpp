@@ -304,7 +304,7 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   sight.there = g_copy && g_seen;
   sight.gone = g_lost;
   sight.may_open = idle;  // the press itself only gets through without another talk and without a menu
-  sight.players = (first ? 1u : 0u) | (Skylander(base, 1) ? 2u : 0u);
+  sight.players = (first ? 1u : 0u) | (Skylander(base, 1) ? 2u : 0u) | StoreVisitor();
   if (skylanders::run::SellerFrame(sight).make && sight.calm) {
     LoadSoulGemPictures();  // for the shop page, before anybody can open it
     MakeSeller(ctx, base, model, first);
