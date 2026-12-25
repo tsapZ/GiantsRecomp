@@ -46,6 +46,17 @@ address = 0x821693D0
 register = 20
 labels = [0x82169400, 0x82169410, 0x82169598, 0x82169720, 0x821698A8, 0x82169A30, 0x82169BB8, 0x82169D40, 0x82169EC8, 0x8216A074, 0x8216A220]
 
+# 0x821F91D0 is in the step of the game's own portal driver (sub_821F91B0): fmuls f0,f1,f0 turns the seconds since the last
+# step (f1) into the microseconds all its waiting times count down with. Three commands without an answer in 0.3 s each and
+# it starts the portal over, every toy taken off ("Restarting command protocol." is the text beside it, which is how the
+# function was found). The step runs once a frame. The hook keeps one step at 50 ms or less, so
+# that a wait spans several frames and the answer is read before it ends (Core of Light #316, 8 FPS); shorter steps stay as
+# they are, and nothing but this driver reads the value. skylanders-portal: src/portal_rex/portal_driver_clock.cpp.
+[[midasm_hook]]
+address = 0x821F91D0
+name = "PortalDriverClockHook"
+registers = ["f1"]
+
 # 0x821C8990 is mr r4,r30 in sub_821C8930, a script's OpMacroParameter being bound to its
 # macro's parameter, on the path for a value (a ValueRHSVariant): r3 is the value the next call
 # (bl 0x821E42D8) evaluates, r31 the parameter. Found from the front end's new-game script ("Difficulty
