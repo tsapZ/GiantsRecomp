@@ -11,7 +11,7 @@
 //     last (dev kit and where_hook.cpp: x y z = the engine's third, first, second).
 //   - Its display, all sprites (health, coins, prompts, names, fades), is gathered once a frame by the sprite traversal's
 //     sub_821937F0, one after the other by sub_821915A8. While the mode is open none goes in.
-//   - sub_82190EC0 sets the sprites' own camera up, once a frame: there the photo camera moves.
+//   - The photo camera moves with the first camera that is asked for after a step of the game.
 
 #include "hooks/photo_mode_hook.h"
 
@@ -31,7 +31,6 @@ extern "C" void __imp__sub_8223C6C0(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82198DB0(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821937F0(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821915A8(PPCContext& __restrict ctx, uint8_t* base);
-extern "C" void __imp__sub_82190EC0(PPCContext& __restrict ctx, uint8_t* base);
 
 namespace {
 
@@ -47,10 +46,10 @@ void StoreFloat(uint8_t* base, uint32_t address, float v) { rex::memory::store_a
 std::atomic<bool> g_runs{false};
 // The mode is on: time stopped, display away, the camera's answers ours.
 std::atomic<bool> g_active{false};
+std::atomic<bool> g_new_frame{false};  // a step of the game since the last camera
 std::atomic<bool> g_left_out{false};  // logged once
 
-// The drawing thread's.
-bool g_read = false;  // the game's own camera of this frame is in g_game
+// The drawing thread's: g_game is the game's own camera.
 struct {
   float view[16];
   float angle = 0, shape = 0;  // degrees, width by height
@@ -108,6 +107,11 @@ bool PhotoModeCanOpen() { return g_runs && skylanders::dev::HasPlayer(); }
 // The frame's time, the game's speed, and whether its logic runs.
 REX_HOOK_RAW(sub_8223C6C0) {
   const uint32_t step = ctx.r3.u32, speed = ctx.r4.u32;
+  g_new_frame = true;
+  if (g_active && !skylanders::PhotoModeOpen()) {
+    g_active = false;
+    REXLOG_INFO("Photo mode: the game's time goes on");
+  }
   __imp__sub_8223C6C0(ctx, base);
   if (!g_active) {
     g_runs = (ctx.r3.u32 & 0xFF) != 0;
@@ -118,34 +122,26 @@ REX_HOOK_RAW(sub_8223C6C0) {
   ctx.r3.u64 = 0;
 }
 
-// The sprites' camera, once a frame.
-REX_HOOK_RAW(sub_82190EC0) {
-  const bool open = skylanders::PhotoModeOpen();
-  if (open && !g_active && g_read) Begin();
-  if (!open && g_active) {
-    g_active = false;
-    REXLOG_INFO("Photo mode: the game's time goes on");
-  }
-  if (g_active) Frame();
-  g_read = false;
-  __imp__sub_82190EC0(ctx, base);
-}
-
 // The level's camera for one traversal: r3 = where to.
 REX_HOOK_RAW(sub_82198DB0) {
   const uint32_t out = ctx.r3.u32;
   __imp__sub_82198DB0(ctx, base);
   // Nothing drawn (sub_821984B0 leaves then as well).
   if (!(LoadFloat(base, out + kFar) > LoadFloat(base, out + kNear))) return;
-  if (g_active) {
-    for (uint32_t i = 0; i < 16; ++i) StoreFloat(base, out + 4 * i, g_ours.view[i]);
-    StoreFloat(base, out + kAngle, g_ours.angle);
-  } else if (!g_read && skylanders::PhotoModeOpen()) {
+  if (!skylanders::PhotoModeOpen()) return;
+  // The first one of a frame moves ours, the others (reflections, shadows) get the same.
+  const bool first = g_new_frame.exchange(false);
+  if (!g_active) {
+    if (!first) return;
     for (uint32_t i = 0; i < 16; ++i) g_game.view[i] = LoadFloat(base, out + 4 * i);
     g_game.angle = LoadFloat(base, out + kAngle);
     g_game.shape = LoadFloat(base, out + kShape);
-    g_read = true;
+    Begin();
   }
+  if (!g_active) return;
+  if (first) Frame();
+  for (uint32_t i = 0; i < 16; ++i) StoreFloat(base, out + 4 * i, g_ours.view[i]);
+  StoreFloat(base, out + kAngle, g_ours.angle);
 }
 
 // The sprites to draw: the step runs, as it also clears what the last frame gathered, but no sprite goes in.
