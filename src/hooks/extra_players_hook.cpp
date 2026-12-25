@@ -8,7 +8,8 @@
 // nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
 // swapped while he plays (his copy is made from what that figure loaded). His Skylander gets no targeting set either
 // ("Activate/Deactivate Minion" hands those out for the first and second controller only). First run 2026-12-24: he comes in
-// and stands in the world. 8. and 9. are what was wrong there and have not run yet.
+// and stands in the world. 8. and 9. were wrong there; with them the hub was right on 2026-12-25, but he stayed behind in the
+// next two levels (10., not run yet).
 //
 // How the scripts work here (Alchemy script objects; read 2026-12-24 in the recompiled code and Level_214 snapshots):
 //  - An op has its left side's path at +0x1C and its right side at +0x20 or +0x24. A path or list has its count at +8 and
@@ -42,6 +43,11 @@
 //     asked about his actor, the second controller is his.
 //  9. His place. Everybody is put at the first free direction around player 1 or the level's start, and characters do not
 //     count as in the way: player 3 came in on player 2's head. His search starts on the other side.
+// 10. Left behind. In a level nobody is made again as long as he stands somewhere: a level or a scene moves the actors of
+//     players 1 and 2, and the leash ("Camera - Tether - Update") warps player 2 to player 1 when he is too far away, which
+//     is an "Exit Object", a new place and an "Enter Object". Neither knows player 3. So when he is too far from player 1,
+//     or should play and is not in the field, he comes in once more the way he joined (4.); "Activate/Deactivate Minion"
+//     takes his old Skylander off the field before it makes the new one, as for a figure that is changed.
 //
 // All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
 
@@ -58,6 +64,8 @@
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
+
+#include "script_objects.h"
 
 REXCVAR_DEFINE_BOOL(extra_players, false, "Gameplay",
                     "Experimental, not finished: with two players in, a third controller's A joins as player 3, with a copy "
@@ -129,6 +137,7 @@ uint32_t g_copy = 0;              // player 3's loaded object while it is in the
 uint32_t g_scratch = 0;           // 32 guest bytes: values to hand over, then the two counted pointers below
 constexpr uint32_t kActorSlot = 16;   // "Minion - Player 3": his actor from its spawn until it is taken off the field
 constexpr uint32_t kObjectSlot = 20;  // his loaded object, also when "Unjoin" has cleared the entry's "loaded data"
+uint32_t g_loops = 0;                 // the players' loops so far, two a frame: the measure of time that stands still with the scripts
 
 uint32_t Word(uint8_t* base, uint32_t address) { return rex::memory::load_and_swap<uint32_t>(base + address); }
 void SetWord(uint8_t* base, uint32_t address, uint32_t value) { rex::memory::store_and_swap<uint32_t>(base + address, value); }
@@ -325,6 +334,7 @@ void LogPlayers(uint8_t* base) {
   static Clock::time_point placed;
   std::string state, places;
   bool all = true;
+  float first[3] = {};
   for (uint32_t i = 0; i < 3; ++i) {
     const uint32_t entry = Item(base, g_players, i);
     const uint32_t actor = Target(base, entry, "minion");
@@ -337,6 +347,10 @@ void LogPlayers(uint8_t* base) {
     float at[3];
     for (uint32_t k = 0; k < 3; ++k) at[k] = rex::memory::load_and_swap<float>(base + actor + 0x3C + 4 * k);
     places += fmt::format("{}{} at {:.2f} {:.2f} {:.2f}", i ? "; " : "", i + 1, at[0], at[1], at[2]);
+    for (uint32_t k = 0; i == 0 && k < 3; ++k) first[k] = at[k];
+    if (i == 2 && all) {
+      places += fmt::format(", {:.1f} from player 1", std::hypot(at[0] - first[0], at[1] - first[1], at[2] - first[2]));
+    }
   }
   if (state != told) {
     told = state;
@@ -349,6 +363,63 @@ void LogPlayers(uint8_t* base) {
 }
 
 // ---- 4. Player 3's Skylander: a copy of player 1's --------------------------------------------------------------------
+
+// 10. Whether player 3 has to come in again. Asked while player 1 is on the field, so his place is worth something.
+bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
+  // The camera control's distances, in feet, as they stand in the Level_214 snapshot: "tether horiz dist warp" 120 and "warp
+  // vert dist ground" 150 (the leash itself holds players 1 and 2 at 60). An actor's place is in metres.
+  constexpr float kWarpAlong = 120 * 0.3048f, kWarpUp = 150 * 0.3048f;
+  // Two seconds too far away: a warp or a level's start is over by then. Ten without being on the field: "Init Minions in
+  // Level" lets everybody in within the first of them.
+  constexpr uint32_t kFar = 240, kGone = 1200, kTries = 3;
+  // The global "Cutscene State" (above 0: a scene runs), at the same place on the ship and in the village; its name is
+  // checked each time. The game's leash does nothing in a scene either (its ops 10 to 47): scenes move the players about.
+  constexpr uint32_t kCutscene = 0xB81A3810;
+  static uint32_t fine = 0, tries = 0;
+  const uint32_t object = Kept(base, kObjectSlot);
+  if (!g_third_controller || !object || Target(base, third, "loaded data") != object) {
+    fine = g_loops;
+    tries = 0;
+    return false;
+  }
+  const bool gone = Number(base, object, "entered") == 0;
+  float along = 0.0f, up = 0.0f;
+  const uint32_t to = Target(base, first, "minion"), from = Target(base, third, "minion");
+  if (!gone && to && from) {
+    const auto place = [&](uint32_t actor, uint32_t k) { return rex::memory::load_and_swap<float>(base + actor + 0x3C + 4 * k); };
+    along = std::hypot(place(to, 0) - place(from, 0), place(to, 2) - place(from, 2));
+    up = std::fabs(place(to, 1) - place(from, 1));
+  }
+  if (!gone && along < kWarpAlong && up < kWarpUp) {
+    fine = g_loops;
+    tries = 0;
+    return false;
+  }
+  uint32_t scene = 1;
+  namespace script = giantsrecomp::script;
+  const bool known = script::NameIs(base, kCutscene + 8, "Cutscene State") && script::ReadU32(base, kCutscene + 0x20, scene);
+  static bool told = false;
+  if (!known && !told) {
+    told = true;
+    REXLOG_WARN("Extra players: no 'Cutscene State' at {:08X}, player 3 is not fetched when he is left behind", kCutscene);
+  }
+  if (!known || scene) {
+    fine = g_loops;
+    return false;
+  }
+  if (g_loops - fine < (gone ? kGone : kFar) || tries > kTries) return false;
+  fine = g_loops;
+  if (++tries > kTries) {
+    REXLOG_WARN("Extra players: player 3 did not get back to the others in {} tries", kTries);
+    return false;
+  }
+  if (gone) {
+    REXLOG_INFO("Extra players: player 3 plays but is not on the field, he comes in again");
+  } else {
+    REXLOG_INFO("Extra players: player 3 is left behind, {:.1f} along and {:.1f} up from player 1, he comes in again", along, up);
+  }
+  return true;
+}
 
 // Called when the portal's scripts look for loaded objects that changed ("In Game - Logic - 0 - Need to Enter Object": they
 // then run "Portal - Enter Object" for each with an object info and without "no entry", and clear "changed").
@@ -367,12 +438,20 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
     g_copy = 0;
     return;
   }
-  if (count != 3 || Target(base, third, "loaded data") || Target(base, third, "minion")) return;
+  if (count != 3) return;
+  // Usually he has a Skylander: then this is looked at twice a second only.
+  static uint32_t looked = 0;
+  const bool has = Target(base, third, "loaded data") || Target(base, third, "minion");
+  if (has && g_loops - looked < 60) return;
+  looked = g_loops;
   const uint32_t source = Target(base, first, "loaded data");
   if (!source || !Target(base, first, "minion") || !Target(base, source, "object info") ||
       Number(base, source, "entered") != 1 || Number(base, source, "changed") != 0) {
     return;  // player 1 is not on the field
   }
+  // Joined and without a Skylander; or with one that has to be made again. Then the old object, let go by the entry's "loaded
+  // data" when the new one enters and by kObjectSlot below, is gone with its last reference.
+  if (has && !ComesAgain(base, first, third)) return;
   const uint32_t copy = Grow(ctx, base, objects);
   if (!copy) return;
   // The object info has the actor to clone ("spawned object", not player 1's own actor) and the Skylander's data, the tag
@@ -459,6 +538,7 @@ REX_HOOK_RAW(sub_821E2530) {
     }
     return;
   }
+  ++g_loops;
   g_third_enters = g_third_exits = g_third_is_placed = false;
   g_third_asked_at = 0;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
