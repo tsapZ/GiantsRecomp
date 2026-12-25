@@ -81,6 +81,7 @@ uint32_t g_copy = 0;     // the seller
 uint32_t g_name = 0;     // his name's address, to tell him from another actor in the same memory later
 bool g_watch = false;    // in the hub, with the setting on or the seller there
 bool g_seen = false;     // his update has run
+bool g_lost = false;     // the game took the last one away: the library has him made again
 bool g_running = false;  // it runs now
 uint32_t g_pressed_in = 0, g_pressed_by = 0;  // the last press: the status structure and the Skylander
 
@@ -156,7 +157,7 @@ void MakeSeller(PPCContext& ctx, uint8_t* base, uint32_t model, uint32_t skyland
   Store(base, made + kScene, Load(base, model + kScene));
   g_copy = made;
   g_name = Load(base, made + kName);
-  g_seen = false;
+  g_seen = g_lost = false;
   REXLOG_INFO("Seller: placed at {:.2f} {:.2f} {:.2f} (Auric at {:.2f} {:.2f} {:.2f}, turn {:.0f})", at[0], at[1], at[2], x, y,
               z, turn);
 }
@@ -224,14 +225,17 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   const uint32_t model = g_model;
   g_model = 0;
   if (!level.starts_with("Level_Hub_")) {
-    g_watch = false;
+    g_watch = g_lost = false;
     g_copy = g_pressed_in = 0;
     skylanders::run::SellerFrame({});
     return;
   }
   if (g_copy && (!Plays(base, g_copy) || Load(base, g_copy + kName) != g_name)) {
-    REXLOG_INFO("Seller: the game took the character away");
+    // Seen while the hub still loaded (2026-12-25): made 1 s before the load was over, gone in the next frame.
+    REXLOG_INFO("Seller: the game took the character away ({})",
+                Plays(base, g_copy) ? "another one is in his memory" : "he no longer plays");
     g_copy = 0;
+    g_lost = true;
   }
   g_watch = g_copy || REXCVAR_GET(run_seller);
   if (!g_watch) return;
@@ -241,6 +245,7 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
   // The game's own state only, no clock of the PC's: two linked copies make him in the same frame.
   sight.calm = idle && first && model && Plays(base, model);
   sight.there = g_copy && g_seen;
+  sight.gone = g_lost;
   sight.may_open = idle;  // the press itself only gets through without another talk and without a menu
   sight.players = (first ? 1u : 0u) | (Skylander(base, 1) ? 2u : 0u);
   if (skylanders::run::SellerFrame(sight).make && sight.calm) {
