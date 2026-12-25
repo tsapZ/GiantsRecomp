@@ -82,6 +82,11 @@ constexpr uint32_t kResolved = 0x826718C0;
 
 // From Auric towards the player and to the side, so that he doesn't stand in front of the real one's counter.
 constexpr float kTowards = 3.0f, kAside = 4.0f;
+// On the ship, made from the template, which floats 22 above the deck: the free corner between the crates and the hatch, six
+// steps from where the players arrive (kArrival), who he looks at. As in memory {x, y up, z}; the deck is as high in the first
+// stage as in the fourth (landed on it at 23 11 and other spots in both, 2026-12-25).
+constexpr std::array<float, 3> kDeck = {8.0f, -12.61f, 28.0f};
+constexpr std::array<float, 2> kArrival = {11.4f, 23.2f};  // x, z
 
 uint32_t g_model = 0;     // the Auric who plays near a player, as seen in the last frame's update
 uint32_t g_template = 0;  // "Auric(Template)" in the open hub, the one the hub's own scripts copy; he is not drawn himself
@@ -147,7 +152,8 @@ class GuestCall {
 
 void MakeSeller(PPCContext& ctx, uint8_t* base, uint32_t model, uint32_t skylander) {
   const float x = LoadFloat(base, model + kPlace), y = LoadFloat(base, model + kPlace + 4),
-              z = LoadFloat(base, model + kPlace + 8), turn = LoadFloat(base, model + kPlace + kTurn);
+              z = LoadFloat(base, model + kPlace + 8);
+  float turn = LoadFloat(base, model + kPlace + kTurn);
   float dx = LoadFloat(base, skylander + kPlace) - x, dz = LoadFloat(base, skylander + kPlace + 8) - z;
   const float far = std::sqrt(dx * dx + dz * dz);
   if (!(far > 0.01f)) {
@@ -156,9 +162,11 @@ void MakeSeller(PPCContext& ctx, uint8_t* base, uint32_t model, uint32_t skyland
     dx /= far, dz /= far;
   }
   const float towards = std::min(kTowards, far / 2);
-  // The template marks a free place of its own; beside an Auric who plays there is room to the side.
-  const bool here = model == g_place_of;
-  const float at[3] = {here ? x : x + dx * towards - dz * kAside, y, here ? z : z + dz * towards + dx * kAside};
+  // The template is not where anybody could stand; beside an Auric who plays there is room to the side.
+  const bool deck = model == g_place_of;
+  const float at[3] = {deck ? kDeck[0] : x + dx * towards - dz * kAside, deck ? kDeck[1] : y,
+                       deck ? kDeck[2] : z + dz * towards + dx * kAside};
+  if (deck) turn = std::atan2(kArrival[0] - kDeck[0], kArrival[1] - kDeck[2]) * 57.29578f;
   uint32_t made;
   {
     GuestCall call(ctx);
