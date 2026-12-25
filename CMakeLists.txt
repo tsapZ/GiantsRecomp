@@ -74,6 +74,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/intro_skip_hook.cpp
     src/hooks/level_finish_hook.cpp
     src/hooks/nightmare_hook.cpp
+    src/hooks/photo_mode_hook.cpp
     src/hooks/post_effects_hook.cpp
     src/hooks/language_region_hook.cpp
     src/hooks/multiplier_cheats_hook.cpp
