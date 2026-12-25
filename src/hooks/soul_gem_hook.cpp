@@ -30,12 +30,16 @@
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "hooks/gem_mark_hook.h"
 #include "portal_rex/soul_gems.h"
 #include "hooks/script_objects.h"
 
 namespace {
 
 constexpr char kGemMacro[] = "System - Achievements - Check Soul Gem Achievement";
+// The box about a pickup, used in every frame while it is there (gem_mark_hook.cpp).
+constexpr char kBoxMacro[] = "UI - Theatrical Report - Soul Gem - Update";
+enum class Macro { kOther, kGem, kBox };
 
 // The gem macro's definitions once seen (the snapshots had two: global and per level), and the others looked at, each
 // by the definition's address and its name pointer together: a level's definitions go at the next load and their
@@ -43,6 +47,7 @@ constexpr char kGemMacro[] = "System - Achievements - Check Soul Gem Achievement
 // as a pickup at every use, and the gem macro's where another one's was before was never looked at (review
 // 2026-11-24). A slot written over by another one only means one more name read.
 std::array<std::atomic<uint64_t>, 8> g_gem{};
+std::array<std::atomic<uint64_t>, 2> g_box{};
 std::array<std::atomic<uint64_t>, 8192> g_other{};
 std::atomic<int> g_told{0};  // pickup lines this session
 
@@ -53,32 +58,42 @@ std::atomic<int> g_told{0};  // pickup lines this session
 // op is the one the game is running, so its definition and the definition's name are live; a name pointer outside
 // the guest's heap and image is taken as no name. Byte by byte up to the first difference, so a short name at the
 // end of the memory it sits in is never read past its terminator; the first byte decides most of them.
-bool NameIsGemMacro(const uint8_t* base, uint32_t name) {
+bool NameIsMacro(const uint8_t* base, uint32_t name, const char* macro) {
   name &= ~1u;  // the tag bit off
   if (name < 0x40000000u || name > 0xBFFFFF00u) return false;
   const uint8_t* text = base + name;
   size_t k = 0;
-  while (kGemMacro[k] != 0 && text[k] == uint8_t(kGemMacro[k])) ++k;
-  return kGemMacro[k] == 0 && text[k] == 0;
+  while (macro[k] != 0 && text[k] == uint8_t(macro[k])) ++k;
+  return macro[k] == 0 && text[k] == 0;
 }
 
-bool IsGemMacro(uint8_t* base, uint32_t def) {
+Macro WhichMacro(uint8_t* base, uint32_t def) {
   const uint32_t name = rex::memory::load_and_swap<uint32_t>(base + def + 8);
   const uint64_t key = (uint64_t(def) << 32) | name;
   for (const auto& g : g_gem) {
-    if (g.load(std::memory_order_relaxed) == key) return true;
+    if (g.load(std::memory_order_relaxed) == key) return Macro::kGem;
+  }
+  for (const auto& b : g_box) {
+    if (b.load(std::memory_order_relaxed) == key) return Macro::kBox;
   }
   std::atomic<uint64_t>& other = g_other[(def >> 2) % g_other.size()];
-  if (other.load(std::memory_order_relaxed) == key) return false;
-  if (!NameIsGemMacro(base, name)) {
+  if (other.load(std::memory_order_relaxed) == key) return Macro::kOther;
+  if (NameIsMacro(base, name, kBoxMacro)) {
+    for (auto& b : g_box) {
+      uint64_t empty = 0;
+      if (b.compare_exchange_strong(empty, key)) break;
+    }
+    return Macro::kBox;  // with both places taken: by its name each time, it is used once a frame at most
+  }
+  if (!NameIsMacro(base, name, kGemMacro)) {
     other.store(key, std::memory_order_relaxed);
-    return false;
+    return Macro::kOther;
   }
   for (auto& g : g_gem) {
     uint64_t empty = 0;
     if (g.compare_exchange_strong(empty, key)) break;
   }
-  return true;
+  return Macro::kGem;
 }
 
 // Which Skylander a story level's gem frees. Giants has one Soul Gem per story level, for its sixteen new Skylanders.
@@ -132,14 +147,20 @@ void MacroUsed(uint8_t* base, uint32_t op) {
                      : std::string("?"));
   }
 #endif
-  if (def < 0x10000 || !IsGemMacro(base, def)) return;
+  if (def < 0x10000) return;
+  const Macro macro = WhichMacro(base, def);
+  if (macro == Macro::kBox) giantsrecomp::GemBoxShows();
+  if (macro != Macro::kGem) return;
   // At most 60 lines per session (Giants has 16 gems): a wrong match can't fill the log.
   if (g_told.fetch_add(1, std::memory_order_relaxed) >= 60) return;
   const std::string level = skylanders::dev::CurrentLevel();
   REXLOG_INFO("Soul Gem (script): picked up in {} (Check Soul Gem Achievement)", level);
   skylanders::dev::LogPlace("Soul Gem picked up");
   // The Skylander, for a Soul Gem run (outside a run only the lib's log line and its list).
-  if (const char* skylander = GemOfLevel(level)) skylanders::SoulGemFromScript(skylander);
+  if (const char* skylander = GemOfLevel(level)) {
+    giantsrecomp::GemBoxComes(base, skylander);  // before the run hears of it: who is in the gem is asked there
+    skylanders::SoulGemFromScript(skylander);
+  }
 }
 
 }  // namespace

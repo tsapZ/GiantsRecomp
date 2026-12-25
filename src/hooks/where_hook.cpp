@@ -40,6 +40,7 @@
 
 #include "dev/where.h"
 #include "hooks/seller_hook.h"
+#include "hooks/gem_mark_hook.h"
 #include "portal_rex/soul_gems.h"
 
 namespace {
@@ -185,5 +186,7 @@ REX_HOOK_RAW(sub_821E93F8) {
   }
   // The shop character in the hub (seller_hook.cpp).
   giantsrecomp::SellerFrame(ctx, base, level, idle);
+  // Random Soul Gems (run_gem_random): the question mark in the gems and the pickup's message (gem_mark_hook.cpp).
+  giantsrecomp::GemMarkFrame(base);
   __imp__sub_821E93F8(ctx, base);
 }
