@@ -10,7 +10,7 @@
 //     camera's. The engine's second axis is up; the game's scripts, the levels' places and the photo camera count that one
 //     last (dev kit and where_hook.cpp: x y z = the engine's third, first, second).
 //   - Its display, all sprites (health, coins, prompts, names, fades), is gathered once a frame by the sprite traversal's
-//     sub_821937F0. While the mode is open it gathers nothing.
+//     sub_821937F0, one after the other by sub_821915A8. While the mode is open none goes in.
 //   - sub_82190EC0 sets the sprites' own camera up, once a frame: there the photo camera moves.
 
 #include "hooks/photo_mode_hook.h"
@@ -30,6 +30,7 @@
 extern "C" void __imp__sub_8223C6C0(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82198DB0(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821937F0(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_821915A8(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_82190EC0(PPCContext& __restrict ctx, uint8_t* base);
 
 namespace {
@@ -46,6 +47,7 @@ void StoreFloat(uint8_t* base, uint32_t address, float v) { rex::memory::store_a
 std::atomic<bool> g_runs{false};
 // The mode is on: time stopped, display away, the camera's answers ours.
 std::atomic<bool> g_active{false};
+std::atomic<bool> g_left_out{false};  // logged once
 
 // The drawing thread's.
 bool g_read = false;  // the game's own camera of this frame is in g_game
@@ -146,7 +148,17 @@ REX_HOOK_RAW(sub_82198DB0) {
   }
 }
 
-// The sprites to draw.
+// The sprites to draw: the step runs, as it also clears what the last frame gathered, but no sprite goes in.
+thread_local bool t_gathers = false;
 REX_HOOK_RAW(sub_821937F0) {
-  if (!g_active) __imp__sub_821937F0(ctx, base);
+  t_gathers = true;
+  __imp__sub_821937F0(ctx, base);
+  t_gathers = false;
+}
+REX_HOOK_RAW(sub_821915A8) {
+  if (t_gathers && g_active) {
+    if (!g_left_out.exchange(true)) REXLOG_INFO("Photo mode: the display is left out");
+    return;
+  }
+  __imp__sub_821915A8(ctx, base);
 }
