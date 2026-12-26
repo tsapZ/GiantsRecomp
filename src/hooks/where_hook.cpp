@@ -40,6 +40,7 @@
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "hooks/save_now_hook.h"
 #include "hooks/seller_hook.h"
 #include "hooks/gem_mark_hook.h"
 #include "portal_rex/soul_gems.h"
@@ -234,6 +235,8 @@ REX_HOOK_RAW(sub_821E93F8) {
     again = false;
     skylanders::dev::LevelStartedAgain("asked for once more");
   }
+  // What the figures still have to save (save_now_hook.cpp).
+  giantsrecomp::SaveNowFrame(base, idle);
   __imp__sub_821E93F8(ctx, base);
   if (!asked) {
     const std::string next = LevelAsked(base, ArchiveAsked(base));

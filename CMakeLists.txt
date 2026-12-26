@@ -79,6 +79,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/post_effects_hook.cpp
     src/hooks/language_region_hook.cpp
     src/hooks/multiplier_cheats_hook.cpp
+    src/hooks/save_now_hook.cpp
     src/hooks/scene_size_hook.cpp
     src/hooks/seller_hook.cpp
     src/hooks/shop_store_hook.cpp
