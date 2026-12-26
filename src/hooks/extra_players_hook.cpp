@@ -609,6 +609,16 @@ uint32_t ListensTo(uint8_t* base, uint32_t entry) {
   return Target(base, Field(base, Target(base, entry, "minion local desc"), "Controller Tracker"), "info controller ref");
 }
 
+// Which toy an entry's gold and experience go to, for the log: its number, "off" when the save script no longer has that record.
+std::string EarnsFor(uint8_t* base, uint32_t entry) {
+  const uint32_t tag = Target(base, Target(base, Target(base, entry, "loaded data"), "object info"), "tag data");
+  if (!tag) return "nobody";
+  const uint32_t tags = SetList(base, Field(base, Find(base, g_save_control), "tag data"));
+  bool on = false;
+  for (uint32_t i = 0; i < Count(base, tags); ++i) on = on || Item(base, tags, i) == tag;
+  return fmt::format("{}{}", Number(base, tag, "toy id"), on ? "" : " (off)");
+}
+
 // The list in the log: a line when who plays with what changes, and where all three are every two seconds.
 void LogPlayers(uint8_t* base) {
   using Clock = std::chrono::steady_clock;
@@ -647,10 +657,10 @@ void LogPlayers(uint8_t* base) {
     for (uint32_t i = 0; i < 3; ++i) {
       const uint32_t entry = Item(base, g_players, i), health = Target(base, entry, "hp");
       const uint32_t stats = Field(base, entry, "player stat tracking");
-      fight += fmt::format("{}{}: health {} defeated {} beat {} xp {} loot {}", i ? "; " : "", i + 1,
+      fight += fmt::format("{}{}: health {} defeated {} beat {} xp {} loot {} for toy {}", i ? "; " : "", i + 1,
                            Is(base, health, kNumber) ? int32_t(Word(base, health + 0x20)) : -1,
                            Number(base, stats, "champions lost"), Number(base, stats, "enemies defeated"),
-                           Number(base, stats, "exp collected"), Number(base, stats, "loot collected"));
+                           Number(base, stats, "exp collected"), Number(base, stats, "loot collected"), EarnsFor(base, entry));
     }
     if (fight != told_fight) {
       told_fight = fight;
