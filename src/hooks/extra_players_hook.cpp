@@ -62,7 +62,7 @@
 //     number of them; "Activate/Deactivate Minion" adds the first and the second controller's (ops 228 to 254). Player 3's is
 //     added the same way, but under no player number: 1 and 2 are looked up as the first and the last player again and again.
 //     "Calc - Get Center of Mass" takes the middle of the first and the last target when these two weigh the same, whatever is
-//     between them: his weighs a little less and stands last, then all three count.
+//     between them: his weighs a little less and stands last, then all count.
 // 15. His leash. Players 1 and 2 are held as ever, by each other only. Player 3 is held at player 1 with the camera control's
 //     own distances, by the entry's "immobilize", which "Minion - Check for Minion Appropriate Ground" acts on (it measures
 //     everybody but player 1 against player 1). When the others leave him behind, his camera target goes over to player 1, so
@@ -694,7 +694,7 @@ bool PlayersLoop(uint8_t* base, uint32_t op, uint32_t& next) {
 // A new entry is what an absent player 2 is: not playing, no Skylander. Its controller is empty until he joins:
 // "System - TRG - Specify Player Controller" hands him the pad that pressed, and does nothing more for a player number
 // that is neither 0 nor 1. Two pads in one frame are two players: "Join/Unjoin Player" takes the first pad out of the free
-// ones at once (its op 10), before the next turn of the loop asks. The list has room for four.
+// ones at once (its op 16), before the next turn of the loop asks. The list has room for four.
 bool ExtraEntries(PPCContext& ctx, uint8_t* base, uint32_t list) {
   if (!ListOf(base, list, "Player Joined Data")) return false;
   const uint32_t count = Count(base, list);
@@ -1080,7 +1080,7 @@ void StartLoad(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tag) {
   const int32_t serial = Number(base, tag, "toy serial"), id = Number(base, tag, "toy id");
   bool good = SetNumber(base, numbers, "rfid", serial) && SetNumber(base, numbers, "prodid", id) && name &&
               SetTarget(ctx, base, object, "tag data", tag) && SetTarget(ctx, base, object, "object info", 0) &&
-              SetTarget(ctx, base, object, "load string base", name) && SetNumber(base, object, "owner", 2) &&
+              SetTarget(ctx, base, object, "load string base", name) && SetNumber(base, object, "owner", int32_t(p.index)) &&
               SetNumber(base, object, "load slot", place) && SetNumber(base, object, "load state", 1);
   if (good) {
     const uint32_t request = Grow(ctx, base, requests);
@@ -1543,7 +1543,9 @@ void NumberCamera(uint8_t* base, Extra& p) {
 
 // A camera is about to look for the middle of its targets ("Update Look At Position", op 9: "game cam info" is set).
 void WeighCamera(uint8_t* base, Extra& p, uint32_t info) {
-  constexpr uint32_t kOne = 0x3F800000, kLess = 0x3F7FBE77;  // 1 and 0.999, as floats
+  // 1, then 0.999 for player 3 and 0.998 for player 4, as floats: should they stand first and last, these two do not weigh the same either.
+  constexpr uint32_t kOne = 0x3F800000;
+  const uint32_t less = p.index == 2 ? 0x3F7FBE77 : 0x3F7F7CEE;
   const uint32_t list = SetList(base, Field(base, info, "New Actor and Mass Set"));
   const uint32_t target = Target(base, CameraOf(base, p), "cam target");
   const uint32_t count = Count(base, list);
@@ -1552,7 +1554,7 @@ void WeighCamera(uint8_t* base, Extra& p, uint32_t info) {
     const uint32_t item = Item(base, list, i);
     if (Target(base, item, "actor") != target) continue;
     const uint32_t mass = Field(base, item, "mass");
-    if (Is(base, mass, kNumber) && Word(base, mass + 0x20) == kOne) SetWord(base, mass + 0x20, kLess);
+    if (Is(base, mass, kNumber) && Word(base, mass + 0x20) == kOne) SetWord(base, mass + 0x20, less);
     if (i + 1 < count) {  // the list's two pointers change places, nothing is counted
       const uint32_t items = Word(base, list + 0x14);
       SetWord(base, items + 4 * i, Word(base, items + 4 * (count - 1)));
@@ -1599,18 +1601,21 @@ bool LooksAround(uint8_t* base, uint32_t op) {
 // Skylanders, so player 3 stood on player 2 (run of 2026-12-24: both at -9.14 21.15, player 1 at -9.14 18.10). The step is 10
 // feet along (sin, cos) of the angle in x and z (op "move" sub_821CD6B8, its +0x20 = 0: the world's axes), which is what
 // those numbers show. The opposite side first; a direction that ends at another player is passed over. At a level's start
-// the others may not stand there yet: then it is the opposite side.
-uint32_t FreeTurn(uint8_t* base) {
+// the others may not stand there yet: then it is the opposite side. Player 4 starts a quarter turn from there: the level's start is
+// not among the places that are tried from, so player 3 beside it would not be noticed.
+uint32_t FreeTurn(uint8_t* base, const Extra& p) {
   constexpr float kStep = 3.048f, kNear = 1.5f, kEighth = 0.785398f;
-  float x[2], z[2];
+  constexpr uint32_t kOrder[2][7] = {{4, 2, 6, 3, 5, 1, 7}, {2, 6, 4, 3, 5, 1, 7}};
+  const auto& order = kOrder[p.index - 2];
+  float x[3], z[3];
   uint32_t others = 0;
-  for (uint32_t i = 0; i < 2; ++i) {
-    const uint32_t actor = Target(base, Item(base, g_players, i), "minion");
+  for (uint32_t i = 0; i < std::min(Count(base, g_players), 4u); ++i) {
+    const uint32_t actor = i == p.index ? 0 : Target(base, Item(base, g_players, i), "minion");
     if (!actor) continue;
     x[others] = rex::memory::load_and_swap<float>(base + actor + 0x3C);
     z[others++] = rex::memory::load_and_swap<float>(base + actor + 0x44);
   }
-  for (const uint32_t turn : {4u, 2u, 6u, 3u, 5u, 1u, 7u}) {
+  for (const uint32_t turn : order) {
     const float dx = kStep * std::sin(kEighth * float(turn)), dz = kStep * std::cos(kEighth * float(turn));
     bool free = true;
     for (uint32_t from = 0; from < others; ++from) {
@@ -1618,7 +1623,7 @@ uint32_t FreeTurn(uint8_t* base) {
     }
     if (free) return turn;
   }
-  return 4;
+  return order[0];
 }
 
 }  // namespace
@@ -1635,7 +1640,7 @@ REX_HOOK_RAW(sub_821E2530) {
     __imp__sub_821E2530(ctx, base);
     // Eight turns still, from another one on: the angle goes past 360 degrees, nothing else in these loops uses the turn.
     if (g_placed && g_players && Word(base, op + 0x24) == 8 && Word(base, op + 0x1C) == 0 && LooksAround(base, op)) {
-      const uint32_t turn = FreeTurn(base);
+      const uint32_t turn = FreeTurn(base, *g_placed);
       SetWord(base, op + 0x1C, turn);
       SetWord(base, op + 0x24, turn + 8);
       REXLOG_INFO("Extra players: player {}'s place is looked for from {} degrees on", g_placed->Player(), 45 * turn);
@@ -1991,13 +1996,15 @@ REX_HOOK_RAW(sub_821D5468) {
     return WithoutHisFigure(__imp__sub_821D5468, ctx, base, tags);  // 18.
   }
   const uint32_t path = On() && g_players ? Word(base, ctx.r3.u32 + 0x20) : 0;
-  // Accolades: the loop goes through players 1 and 2 only. It makes its copy of the list before the first turn, as above.
+  // Accolades: the loop goes through players 1 and 2, and through the others only with a figure of their own. It makes its copy of the
+  // list before the first turn.
   if (path && RunningMacro(base) == Macro::kAccolades && PortalControlPathIs(base, path, "player joined data") &&
-      Count(base, g_players) == 3 && ListAt(ctx, base, path, 0) == g_players && !HasOwnAccolades(base, g_third)) {
-    SetWord(base, g_players + 8, 2);
-    __imp__sub_821D5468(ctx, base);
-    SetWord(base, g_players + 8, 3);
-    return;
+      Count(base, g_players) >= 3 && ListAt(ctx, base, path, 0) == g_players) {
+    const Without copies(base, g_players, [&](uint32_t entry) {
+      Extra* const p = ByEntry(base, entry);
+      return p && !HasOwnAccolades(base, *p);
+    });
+    return __imp__sub_821D5468(ctx, base);
   }
   if (!path || !PortalControlPathIs(base, path, "loaded objects") || !Which([&](const Extra& p) { return Kept(base, p, kObjectSlot) != 0; })) {
     return __imp__sub_821D5468(ctx, base);
