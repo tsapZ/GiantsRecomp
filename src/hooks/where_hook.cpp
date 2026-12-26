@@ -28,9 +28,11 @@
 #include <filesystem>
 #include <mutex>
 #include <regex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -43,6 +45,7 @@
 #include "hooks/save_now_hook.h"
 #include "hooks/seller_hook.h"
 #include "hooks/gem_mark_hook.h"
+#include "portal/save_stars.h"
 #include "portal_rex/soul_gems.h"
 
 namespace {
@@ -97,6 +100,28 @@ std::string SoulGemOf(std::string_view path) {
   return stem.empty() ? std::string() : skylanders::SkylanderNamed(stem);
 }
 
+// The profiles' slot saves (Save_Slot_1 to 4), for the stars of the levels (portal/save_stars.h). Runs on the library's watcher thread:
+// nothing here may throw, so increment(ec).
+std::filesystem::path g_user_data;  // set before the game runs
+
+std::vector<std::filesystem::path> SlotFiles() {
+  std::vector<std::filesystem::path> out;
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(g_user_data, ec), end; !ec && it != end; it.increment(ec)) {
+    const auto slots = it->path() / "415608DA" / "00000001";
+    std::error_code ec2;
+    for (int n = 1; n <= 4; ++n) {
+      const std::string name = "Save_Slot_" + std::to_string(n);
+      const auto file = slots / name / (name + ".xsg");
+      if (std::filesystem::is_regular_file(file, ec2)) out.push_back(file);
+    }
+  }
+  return out;
+}
+
+// The size of every slot file; one still being written is read again.
+bool WholeSlot(std::span<const uint8_t> slot) { return slot.size() == 716; }
+
 // The level a request for an archive names (UTF-16; "Level_214_Tutotial_2", or with a folder before it), "" for any other
 // archive: the figures' and the scenes' go through the same request.
 std::string LevelAsked(uint8_t* base, uint32_t name) {
@@ -149,7 +174,7 @@ std::string LastAdventureLevel() {
   return g_adventure_level;
 }
 
-void InstallWhere(const std::filesystem::path& game_data_root) {
+void InstallWhere(const std::filesystem::path& game_data_root, const std::filesystem::path& user_data_root) {
   std::error_code ec;
   for (const auto& e : std::filesystem::directory_iterator(game_data_root / "level", ec)) {
     if (e.path().extension() == ".bld") {
@@ -159,6 +184,10 @@ void InstallWhere(const std::filesystem::path& game_data_root) {
   }
   skylanders::dev::WatchLevelArchives(&LevelOfArchive);
   skylanders::WatchSoulGems(&SoulGemOf);
+  g_user_data = user_data_root;
+  skylanders::WatchStarSaves(&skylanders::portal::GiantsStars);
+  // Only for the stars: a Soul Gem tells itself by the pickup script (soul_gem_hook.cpp).
+  skylanders::WatchSoulGemSaves(&SlotFiles, nullptr, &WholeSlot);
 }
 
 }  // namespace giantsrecomp

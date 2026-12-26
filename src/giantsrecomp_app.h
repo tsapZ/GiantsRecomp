@@ -255,7 +255,7 @@ class GiantsrecompApp : public rex::ReXApp {
     // A real crash logs where in the game it happened (guest call chain and registers).
     skylanders::dev::InstallCrashReport(runtime()->memory());
     // And where the player was (the level and position), in the log and with a problem note.
-    giantsrecomp::InstallWhere(game_data_root_);
+    giantsrecomp::InstallWhere(game_data_root_, user_data_root());
     // The question mark for the Soul Gems while they bring random Skylanders, read when that is switched on.
     giantsrecomp::InstallGemMark(game_data_root_);
     // The Soul Gem run's story levels (level_finish_hook.cpp tells it when one is finished).
