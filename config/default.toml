@@ -373,3 +373,9 @@ address = 0x82246390
 name = "NullWorldQueryHook"
 registers = ["f1"]
 return_on_true = true
+
+# sub_82199260 and sub_8223E030 (no entry needed, REX_HOOK_RAW in src/hooks/photo_marks_hook.cpp) take one actor's node (its
+# address stands at r4) into the frame's picture and shadows. The symbols over characters and things are such actors, with
+# models from Content/Models/UI/, and the photo mode leaves them out: the hooks answer 0 at once for them. Found 2026-12-26 in
+# the traversals' tables of functions (_traversalFunctions +0x3C) in memory, at the kind the actors' nodes have (_handle 20).
+# Safe: both functions answer 0 without doing anything for a node with nothing under it (+0x20 is 0).
