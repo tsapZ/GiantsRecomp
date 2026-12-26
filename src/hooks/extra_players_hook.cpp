@@ -4,9 +4,8 @@
 //
 // What should work like that, and what does not yet: player 3 has an entry and a pad of his own. He comes in with a copy of
 // player 1's Skylander and changes to his own once a third figure stands on the portal and is loaded (18.); it wears no hat.
-// He comes along into the next level. Known gaps:
-// nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
-// swapped while he plays its copy, not after its defeat either (it is made from what that figure loaded). First run 2026-12-24: he comes in
+// He comes along into the next level. Known gap:
+// nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two). First run 2026-12-24: he comes in
 // and stands in the world. 8. and 9. were wrong there; with them the hub was right on 2026-12-25, but he stayed behind in the
 // next two levels; 10. ran the same day.
 //
@@ -46,7 +45,9 @@
 //     players 1 and 2, and the leash ("Camera - Tether - Update") warps player 2 to player 1 when he is too far away, which
 //     is an "Exit Object", a new place and an "Enter Object". Neither knows player 3. So when he is too far from player 1,
 //     or should play and is not in the field, he comes in once more the way he joined (4.); "Activate/Deactivate Minion"
-//     takes his old Skylander off the field before it makes the new one, as for a figure that is changed.
+//     takes his old Skylander off the field before it makes the new one, as for a figure that is changed. The same when player 1
+//     changes the figure he plays a copy of: the new character takes the old one's place in memory, his Skylander goes with it,
+//     and as soon as player 1 is back on the field he comes in as a copy of the new one.
 // 11. Fighting. Whom an attack can hit is in a targeting set, which "Activate/Deactivate Minion" gives to the first and the
 //     second controller's Skylander only (ops 409 to 416). Player 3 takes player 2's: the same enemies, and op 418 takes him
 //     off his own friends. Enemies need nothing: he is in their sets as every player (op 401 adds him).
@@ -197,6 +198,7 @@ uint32_t g_third_held = 0;        // since which loop his leash holds him, 0: it
 Aim g_third_aims = Aim::kNone;    // player 3's camera target is being added: what of player 2's there is still to be kept away
 uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
 uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
+bool g_plays_copy = false;        // what he came in with last was made from player 1's figure, not from his own
 constexpr uint32_t kScratchSize = 48;
 uint32_t g_scratch = 0;           // guest bytes: values to hand over, then the counted pointers below
 constexpr uint32_t kActorSlot = 16;   // "Minion - Player 3": his actor from its spawn until it is taken off the field
@@ -1103,6 +1105,52 @@ void Heal(uint8_t* base) {
 
 // ---- 4. Player 3's Skylander: a copy of player 1's --------------------------------------------------------------------
 
+// Before each turn of the players' loop. A new figure of player 1 loads into the character place of the old one, and all that the old
+// character had made goes with it, player 3's copy too: the engine empties the scripts' references to it, his entry's "minion" among
+// them (run 12d1, 2026-12-26: both actors gone in the same loop, right after the load began). It does not know kActorSlot. That actor lay in the
+// place's own memory (actors of place 0 at BA64B3CC to BA66A83C, of place 1 at BA86FC2C, of place 3 at BACE0308; a place has 2.2 MB),
+// which is the new character's now: a counted release would change a word of it. So the pointer is dropped without one. While his character is
+// still there (its "spawned object", what copies are made from) the count is real, and he is let go of the normal way, half a second later:
+// then nothing is being taken away any more. In a loop the slot and "minion" are the same actor otherwise, no script runs in between.
+void ForgetLostActor(PPCContext& ctx, uint8_t* base) {
+  static uint32_t lost_at = 0;
+  if (!Kept(base, kActorSlot) || Target(base, Item(base, g_players, 2), "minion")) {
+    lost_at = 0;
+    return;
+  }
+  if (!Target(base, Target(base, Kept(base, kObjectSlot), "object info"), "spawned object")) {
+    REXLOG_INFO("Extra players: player 3's actor {:08X} is gone with its character", Kept(base, kActorSlot));
+    SetWord(base, g_scratch + kActorSlot, 0);
+  } else if (!lost_at) {
+    lost_at = g_loops;
+  } else if (g_loops - lost_at > 60) {
+    REXLOG_INFO("Extra players: player 3's actor {:08X} is gone, its character is there", Kept(base, kActorSlot));
+    Keep(ctx, base, kActorSlot, 0);
+  }
+}
+
+// Whether he plays a copy of a figure that player 1 no longer plays, `first` being player 1's loaded object, on the field: then he comes in
+// again at once, without a button. After the change his object's "object info" is empty, or the old figure's if that is still loaded.
+// Not in a scene, and not while he falls: a defeat has its own way back (13.).
+bool CopyIsOld(uint8_t* base, uint32_t first, uint32_t third) {
+  const uint32_t object = Kept(base, kObjectSlot), health = Target(base, third, "hp"), cutscene = Find(base, g_cutscene);
+  if (!g_plays_copy || !g_third_controller || !object || Target(base, third, "loaded data") != object) return false;
+  if (Target(base, object, "object info") == Target(base, first, "object info") || Number(base, object, "entered") != 1) return false;
+  const bool falls = Target(base, third, "minion") && Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) <= 0;
+  return !falls && Number(base, third, "respawning") != 1 && cutscene && !Word(base, cutscene + 0x20);
+}
+
+// His camera target when his Skylander went without "Activate/Deactivate Minion", whose op 74 takes it out of "cam target defs". The next
+// Skylander gets a new target ("Camera - Generate Player Cam Target" op 5 removes the old actor), and the old entry would stay behind
+// with nobody in it. The cameras' own lists follow by themselves: "Update Cam Targets" (45 to 62) runs when the new one is added.
+void DropCameraTarget(PPCContext& ctx, uint8_t* base) {
+  const uint32_t defs = SetList(base, Field(base, CameraControl(base), "cam target defs"));
+  const uint32_t target = Target(base, Field(base, Item(base, g_players, 2), "cam control data"), "cam target");
+  for (uint32_t i = target ? Count(base, defs) : 0; i-- > 0;) {
+    if (Target(base, Item(base, defs, i), "target") == target) Call(sub_822593D0, ctx, base, defs, i);
+  }
+}
+
 // 10. Whether player 3 has to come in again. Asked while player 1 is on the field, so his place is worth something.
 bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   // The leash warps player 2 at "tether horiz dist warp" and "warp vert dist ground". Players 1 and 2 cannot walk away from
@@ -1128,9 +1176,10 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
     fine = g_loops;
     return false;
   }
-  const bool gone = fallen || Number(base, object, "entered") == 0;
   float along = 0.0f, up = 0.0f;
   const uint32_t to = Target(base, first, "minion"), from = Target(base, third, "minion");
+  // "entered" and no actor: his Skylander went without a script (ForgetLostActor), and not by a change of player 1's figure.
+  const bool gone = fallen || Number(base, object, "entered") == 0 || !from;
   if (!gone && to && from) Apart(base, to, from, along, up);
   const bool far = leash.on && (along >= leash.warp || up >= leash.up);
   if (!gone && !far && !(leash.on && along > leash.Out())) {
@@ -1227,14 +1276,18 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   }
   // Joined and without a Skylander; or with one that has to be made again. Then the old object, let go by the entry's "loaded
   // data" when the new one enters and by kObjectSlot below, is gone with its last reference.
-  const bool changes = has && ChangesFigure(base);
-  if (has && !changes && !ComesAgain(base, first, third)) return;
+  const bool changes = has && ChangesFigure(base), old = has && !changes && CopyIsOld(base, source, third);
+  if (has && !changes && !old && !ComesAgain(base, first, third)) return;
+  if (old) REXLOG_INFO("Extra players: player 1 plays another figure, player 3 comes in again as its copy");
+  bool copies = true;
   if (const uint32_t own = Kept(base, kFigureSlot); Target(base, own, "object info")) {
     source = own;
+    copies = false;
     if (changes) REXLOG_INFO("Extra players: player 3 changes to his own figure");
     if (Number(base, third, "respawning") == 1) Heal(base);
   }
   NotAroundHimself(base);
+  if (!Target(base, third, "minion")) DropCameraTarget(ctx, base);
   const uint32_t copy = Grow(ctx, base, objects);
   if (!copy) return;
   // The object info has the actor to clone ("spawned object", not player 1's own actor) and the Skylander's data, the tag
@@ -1258,6 +1311,7 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
     return;
   }
   g_copy = copy;
+  g_plays_copy = copies;
   g_copies_again = false;
   Keep(ctx, base, kObjectSlot, copy);
   REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of {} loaded object {:08X}", copy,
@@ -1297,6 +1351,10 @@ void AimCamera(PPCContext& ctx, uint8_t* base) {
   const uint32_t third = Item(base, g_players, 2), camera = ThirdCamera(base);
   const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
   const uint32_t follows = Target(base, camera, "target loc");
+  // His Skylander went with its character: the picture stays with player 1 until he is back, not at the place where he stood.
+  if (g_third_controller && !own && !follows && other && Target(base, camera, "cam target")) {
+    Call(sub_82187250, ctx, base, Field(base, camera, "target loc") + 0x1C, other);
+  }
   if (!g_third_controller || !own || !other || !follows) return;
   // A scene, an arena or another level: the leash's macro no longer runs, so it does not free him either.
   if (g_third_held && g_loops - g_third_held > 120) {
@@ -1479,6 +1537,7 @@ REX_HOOK_RAW(sub_821E2530) {
   if (g_third_controller) g_third_pad = g_third_controller;
   static bool told = false;
   if (g_players) {
+    ForgetLostActor(ctx, base);
     KeepRecord(base);
     OwnFigure(ctx, base);
     PlacePanel(base);
