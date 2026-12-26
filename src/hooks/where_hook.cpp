@@ -96,17 +96,6 @@ std::string SoulGemOf(std::string_view path) {
   return stem.empty() ? std::string() : skylanders::SkylanderNamed(stem);
 }
 
-// The level begins once more: a new visit for the library (dev::LevelVisits), as after a level change, so what a run counts per
-// level (who fell, the team) starts over. The library counts another level's name only, so the level is left and entered again
-// here, in one go on the game's thread. Before the first level there is nothing to count.
-void CountLevelAgain(const char* why) {
-  const std::string level = skylanders::dev::CurrentLevel();
-  if (level.empty()) return;
-  skylanders::dev::ReportPlace("Level start", false, 0, 0, 0);
-  skylanders::dev::ReportPlace(level, false, 0, 0, 0);
-  REXLOG_INFO("Level start: {} counts anew, {} (visit {})", level, why, skylanders::dev::LevelVisits());
-}
-
 // The level a request for an archive names (UTF-16; "Level_214_Tutotial_2", or with a folder before it), "" for any other
 // archive: the figures' and the scenes' go through the same request.
 std::string LevelAsked(uint8_t* base, uint32_t name) {
@@ -243,7 +232,7 @@ REX_HOOK_RAW(sub_821E93F8) {
   const bool asked = ArchiveAsked(base) != 0;
   if (again && !asked) {
     again = false;
-    CountLevelAgain("asked for once more");
+    skylanders::dev::LevelStartedAgain("asked for once more");
   }
   __imp__sub_821E93F8(ctx, base);
   if (!asked) {
