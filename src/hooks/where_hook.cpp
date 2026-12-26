@@ -39,6 +39,7 @@
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "hooks/save_now_hook.h"
 #include "hooks/seller_hook.h"
 #include "portal_rex/soul_gems.h"
 
@@ -185,5 +186,7 @@ REX_HOOK_RAW(sub_821E93F8) {
   }
   // The shop character in the hub (seller_hook.cpp).
   giantsrecomp::SellerFrame(ctx, base, level, idle);
+  // What the figures still have to save (save_now_hook.cpp).
+  giantsrecomp::SaveNowFrame(base, idle);
   __imp__sub_821E93F8(ctx, base);
 }
