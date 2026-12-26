@@ -33,6 +33,7 @@
 #include <unordered_map>
 
 #include <rex/hook.h>
+#include <rex/logging.h>
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
@@ -93,6 +94,44 @@ std::string SoulGemOf(std::string_view path) {
   if (!skylanders::InFolder(path, "movies")) return {};
   const std::string_view stem = skylanders::FileStem(path, ".mov");
   return stem.empty() ? std::string() : skylanders::SkylanderNamed(stem);
+}
+
+// The level a request for an archive names (UTF-16; "Level_214_Tutotial_2", or with a folder before it), "" for any other
+// archive: the figures' and the scenes' go through the same request.
+std::string LevelAsked(uint8_t* base, uint32_t name) {
+  constexpr size_t kLongest = 128;
+  std::string text;
+  if (!Readable(name, 2)) return text;
+  for (uint32_t at = name; text.size() < kLongest; at += 2) {
+    if (!(at & 0xFFF) && !Readable(at, 2)) return {};
+    const uint16_t c = rex::memory::load_and_swap<uint16_t>(base + at);
+    if (!c) break;
+    if (c > ' ' || !text.empty()) text += c < 128 ? char(c) : '?';
+  }
+  if (text.find('/') == std::string::npos) text = "level/" + text;  // as the game does
+  return LevelOfArchive("/" + text + ".bld");
+}
+
+// A level is asked for: true when it is the one the player is in.
+bool SameLevelAsked(const std::string& level) {
+  const std::string now = skylanders::dev::CurrentLevel();
+  REXLOG_INFO("Level start: {} asked for, the level is {}", level, now.empty() ? "none" : now);
+  return level == now;
+}
+
+// The same level once more, for what a run counts per level.
+//
+// Every level comes by a request: a script puts one at 0x826721DC, sub_821E93F8 moves its name to the request holder's +8 once
+// that is free, the main loop opens the archive, and the word is -1, then 0 again when that is done. The scripts' "Portal -
+// Restart Chapter Confirm" and "Menu - Restart Challenge Level" put a level there without a level's end. So a request for the
+// level the player is in is a new start. A respawn at a checkpoint and a fall ask for nothing, a swap and a join for a figure's
+// archive, not a level's. Read from the scripts and the code 2026-12-26. "Portal - Clean Up on Level Transition" would not do:
+// it runs several times for one level and says nothing about which. Only looks; it counts once the load is done, so a fall of
+// the old level's last moment stays in it. This is the name being loaded, 0 for none.
+uint32_t ArchiveAsked(uint8_t* base) {
+  const uint32_t holder = Load32(base, kHolderPointer);
+  const uint32_t name = Readable(holder + 8, 4) ? Load32(base, holder + 8) : 0;
+  return GuestPointer(name) ? name : 0;
 }
 
 // The last adventure level seen (LastAdventureLevel), written by the frame hook on a level change.
@@ -188,5 +227,16 @@ REX_HOOK_RAW(sub_821E93F8) {
   giantsrecomp::SellerFrame(ctx, base, level, idle);
   // Random Soul Gems (run_gem_random): the question mark in the gems and the pickup's message (gem_mark_hook.cpp).
   giantsrecomp::GemMarkFrame(base);
+  // The same level once more (ArchiveAsked).
+  static bool again = false;
+  const bool asked = ArchiveAsked(base) != 0;
+  if (again && !asked) {
+    again = false;
+    skylanders::dev::LevelStartedAgain("asked for once more");
+  }
   __imp__sub_821E93F8(ctx, base);
+  if (!asked) {
+    const std::string next = LevelAsked(base, ArchiveAsked(base));
+    if (!next.empty()) again = SameLevelAsked(next);
+  }
 }
