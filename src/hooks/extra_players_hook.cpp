@@ -91,6 +91,9 @@
 //     two of it. A script that is about one of them tells which: by the controller it was handed, by the actor or by the loaded object.
 //     The players' list has room for four. The portal's has room for four too: its own three (two Skylanders and the item) and one
 //     place that players 3 and 4 use one after the other, only until they are on the field. So the item's place stays the item's.
+// 21. The rings on the ground. "Minion - Create Player Marker" makes a grey ring with a glow for every entry, and gives the first
+//     entry's glow and number orange, the second's blue. Players 3 and 4 get the colours they have in Spyro's Adventure. No number: the
+//     game has a model for a 1 and one for a 2 only.
 //
 // All of it runs on the scripts' one thread, 17. when the game starts, before there are scripts. With the setting off every hook goes straight to the game's function.
 
@@ -112,6 +115,7 @@
 #include <rex/system/xmemory.h>
 
 #include "game/portal_prompt_watch.h"
+#include "portal/player_ring.h"
 #include "portal_rex/portal_menu.h"
 #include "script_objects.h"
 
@@ -1766,6 +1770,41 @@ void PlacePanels(uint8_t* base) {
   was_row = row;
 }
 
+// ---- 21. The rings on the ground ------------------------------------------------------------------------------------------
+
+// "Minion - Create Player Marker" (B81CF508), each time a Skylander comes in, goes through all entries: it takes the old markers away and
+// makes the actors "PlayerMarker" (the ring) and "PlayerMarkerGlow" (its glow, op 19 puts it into the entry). In the loop's turn 0 it adds
+// "PlayerMarkerP1" and colours that and the glow FF9500 (ops 24 to 27), in turn 1 "PlayermarkerP2" and 0000FF (32 to 35), in the others
+// nothing. These four are all the marker models there are in five memory pictures: no 3, no 4.
+// Whether the op puts a glow into an entry: its path is "Current Player.Player Marker.PlayerMarkerGlow".
+bool IsRingGlow(uint8_t* base, uint32_t path) {
+  if (Count(base, path) != 3) return false;
+  const uint32_t a = Item(base, path, 0), b = Item(base, path, 1), c = Item(base, path, 2);
+  return a && b && c && Named(base, c + 0x1C, "PlayerMarkerGlow") && Named(base, b + 0x1C, "Player Marker") &&
+         Named(base, a + 0x1C, "Current Player");
+}
+
+// Right after that op, in every turn: an extra player's glow that is there gets its colour, once more does no harm. An actor's colour is
+// red, green, blue and alpha in the four bytes at +0xC8: the accessor BFBF0FEC's setter sub_821CC078 stores the four bytes of the
+// script's colour there and does nothing else. The alpha stays, "Update Player Marker Alpha" looks after it. Only an actor of the class
+// that player 1's glow has: his is made in turn 0.
+void ColourRings(uint8_t* base) {
+  constexpr uint32_t kColour = 0xC8;
+  const auto glow = [&](uint32_t i) { return Target(base, Field(base, Item(base, g_players, i), "Player Marker"), "PlayerMarkerGlow"); };
+  const uint32_t first = glow(0);
+  for (const Extra& p : g_extras) {
+    const uint32_t his = glow(p.index);
+    if (!first || !his || Word(base, his) != Word(base, first)) continue;
+    const skylanders::portal::RingColour colour = skylanders::portal::PlayerRingColour(p.Player());
+    uint32_t value = 0;
+    for (const float part : {colour.r, colour.g, colour.b}) value = value << 8 | uint32_t(std::lround(part * 255.0f));
+    const uint32_t old = Word(base, his + kColour);
+    if (old >> 8 == value) continue;
+    SetWord(base, his + kColour, value << 8 | (old & 0xFF));
+    REXLOG_INFO("Extra players: player {}'s ring {:08X} is {:06X} instead of {:06X}", p.Player(), his, value, old >> 8);
+  }
+}
+
 // ---- 9. A place of his own ----------------------------------------------------------------------------------------------
 
 // Whether the loop tries places around an actor: "loop value (8)", and one of the next ops sets the angle to 45 times this
@@ -2063,6 +2102,10 @@ REX_HOOK_RAW(sub_821D8408) {
 
   if (const uint32_t tags = FiguresCounted(ctx, base, source)) return WithoutExtraFigures(__imp__sub_821D8408, ctx, base, tags);  // 18.
   if (g_reconnects && PathIs(base, source, "connect tag")) Reconnected(base);
+  if (IsRingGlow(base, target)) {
+    __imp__sub_821D8408(ctx, base);
+    return ColourRings(base);
+  }
 
   if (g_awarded && PathIs(base, target, "joined data")) {
     g_last = g_awarded;
@@ -2245,9 +2288,10 @@ REX_HOOK_RAW(sub_821E2720) {
 
 // A place for a character takes 2.2 MB of data and 8 MB of pictures, one for an outfit 0.1 and 0.4 (the records above). In five
 // memory pictures with two places the pools have 62 and 36 MB free at the fullest; five places take 6.6 and 24 MB of that
-// (LogLeastMemory says what is left). The counts are changed in the table that was just made, not in the exe's records; the scripts ask for a place by kind and number (sub_8217D548), so the later kinds may move up. Four characters,
-// not three: a hat goes into the outfit place with its character's number, and outfit place 2 is the levels' own ("Portal -
-// Load Hat"), so player 3's number will be 3. With player 4 there are three for the two of them, so that each can change (FreePlace).
+// (LogLeastMemory says what is left). The counts are changed in the table that was just made, not in the exe's records; the scripts ask
+// for a place by kind and number (sub_8217D548), so the later kinds may move up. Four characters, not three: a hat goes into the
+// outfit place with its character's number, and outfit place 2 is the levels' own ("Portal - Load Hat"), so player 3's number will be 3.
+// With player 4 there are three for the two of them, so that each can change (FreePlace).
 REX_HOOK_RAW(sub_8223DD20) {
   constexpr uint32_t kPlaces = 0x24, kContexts = 0x28;
   const uint32_t wanted = Seats() + 1;
