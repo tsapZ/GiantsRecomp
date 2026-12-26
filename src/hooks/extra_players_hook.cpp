@@ -684,6 +684,16 @@ bool PlaysOwn(uint8_t* base) {
   return g_third_controller && info && Target(base, Kept(base, kObjectSlot), "object info") == info;
 }
 
+// Whether what he earns has a figure of its own to go to. "Award Experience" (ops 19 and 30) and "Award Money" (20 and 48) both write to
+// the entry's "loaded data.object info.tag data": so the entry is asked, not the figure loaded last, which he may not play yet (it
+// loads, a scene runs, player 1 is not in the field). While he plays a copy both entries have the same object info, and the script's
+// "else, player 1" is right. Only reads.
+bool EarnsForHimself(uint8_t* base) {
+  const auto played = [&](uint32_t i) { return Target(base, Target(base, Item(base, g_players, i), "loaded data"), "object info"); };
+  const uint32_t info = played(2);
+  return g_third_controller && info && info != played(0);
+}
+
 // Everything of a loaded figure that says which toy it is: experience, gold and the rest are read from and written to it. All of
 // it, or the figure is not used.
 bool BelongsTo(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t tag) {
@@ -1406,7 +1416,7 @@ REX_HOOK_RAW(sub_821D7948) {
   if (IsTether(base, left)) HoldThird(base);
   // 19. "Did player 2's actor collect it?" (op 6): yes for player 3's, and the last player it takes then is he (op 7).
   if (const uint32_t second = PathIs(base, left, "minion") ? SecondActor(base, right) : 0;
-      second && Kept(base, kActorSlot) && RunningMacro(base) == Macro::kAwardsExperience && PlaysOwn(base) &&
+      second && Kept(base, kActorSlot) && RunningMacro(base) == Macro::kAwardsExperience && EarnsForHimself(base) &&
       ObjectAt(ctx, base, left) == Kept(base, kActorSlot)) {
     g_third_is_awarded = true;
     return WithThirdActor(__imp__sub_821D7948, ctx, base, second);
@@ -1490,7 +1500,7 @@ REX_HOOK_RAW(sub_821D8408) {
   if (PathIs(base, target, "P2 XP Val") && RunningMacro(base) == Macro::kSharesExperience) {
     const int32_t second = Number(base, Item(base, g_players, 1), "Co-Op XP this session");
     const uint32_t third = Item(base, g_players, 2);
-    const bool his = PlaysOwn(base) && Target(base, third, "minion") && Number(base, third, "Co-Op XP this session") < second;
+    const bool his = EarnsForHimself(base) && Target(base, third, "minion") && Number(base, third, "Co-Op XP this session") < second;
     g_third_shares = his ? Word(base, kRunningMacro) : 0;
   }
 
