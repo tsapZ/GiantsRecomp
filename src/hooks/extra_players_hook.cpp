@@ -925,14 +925,22 @@ bool OthersMayChange(uint8_t* base) {
   return false;
 }
 
-// How many of players 1 and 2 are without a figure or have to change theirs: so many new ones are meant for them.
+// How many new figures are meant for players 1 and 2: two, less the Skylanders the portal's own list has already. Not asked of the
+// players' entries: a new figure is in that list about a second before its player has it. The figure of one who is defeated does not
+// count, he needs another.
 uint32_t OthersWithout(uint8_t* base, uint32_t tags) {
-  uint32_t count = 0;
-  for (uint32_t i = 0; i < 2; ++i) {
-    const uint32_t entry = Item(base, g_players, i), health = Target(base, entry, "hp");
-    const bool has = Number(base, entry, "playing") == 1 && Contains(base, tags, Target(base, Target(base, entry, "loaded data"), "tag data"));
-    const bool down = Number(base, entry, "respawning") == 1 || (Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) <= 0);
-    if (!has || down) ++count;
+  const uint32_t objects = PortalList(base, "loaded objects");
+  uint32_t count = 2;
+  for (uint32_t i = 0; i < Count(base, objects); ++i) {
+    const uint32_t object = Item(base, objects, i), tag = Target(base, object, "tag data");
+    if (object == g_copy || !Contains(base, tags, tag) || Number(base, tag, "is item") != 0) continue;
+    bool down = false;
+    for (uint32_t k = 0; k < 2; ++k) {
+      const uint32_t entry = Item(base, g_players, k), health = Target(base, entry, "hp");
+      if (Target(base, entry, "loaded data") != object) continue;
+      down = Number(base, entry, "respawning") == 1 || (Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) <= 0);
+    }
+    if (count && !down) --count;
   }
   return count;
 }
@@ -1047,9 +1055,10 @@ void ClaimFigures(PPCContext& ctx, uint8_t* base, uint32_t tags) {
     if (std::none_of(loose.begin(), loose.begin() + count, [&](uint32_t other) { return SameToy(base, other, tag); })) loose[count++] = tag;
   }
   // While player 1 or 2 has to change, the game must see the figure that is meant for him. With three players that is every new one. With
-  // four there may be two, and the game would put the second into the item's place: so the older one stays hidden, and waits.
+  // four there may be two, and the game would put the second into the item's place: so only the newest are shown, as many as are
+  // needed, and the older one waits.
   const bool ready = both && !OthersMayChange(base);
-  const uint32_t theirs = ready ? 0 : g_extras[1].controller ? std::max(1u, OthersWithout(base, tags)) : count;
+  const uint32_t theirs = ready ? 0 : g_extras[1].controller ? OthersWithout(base, tags) : count;
   const uint32_t ours = count > theirs ? count - theirs : 0;
   std::array<uint32_t, 2> found{};
   for (uint32_t i = 0; i < 2; ++i) {  // who waits for one goes on waiting for it
