@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <future>
@@ -102,6 +103,18 @@ Clock::time_point g_since, g_used;
 std::vector<Offer> g_offers;
 std::vector<std::string> g_wares;
 std::vector<std::future<std::array<Picture, 2>>> g_pictures;  // of g_wares, 256 and 512 wide
+
+// A future of std::async waits for its work when it goes; the game's thread doesn't: what isn't ready yet is kept until it is.
+void DropPictures() {
+  static decltype(g_pictures) working;
+  for (auto& picture : g_pictures) {
+    if (picture.valid()) working.push_back(std::move(picture));
+  }
+  g_pictures.clear();
+  std::erase_if(working,
+                [](const auto& picture) { return picture.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+}
+
 uint32_t g_chosen = 0;  // the item a script of the menu looked at last
 uint32_t g_texts = 0;   // our text objects and their characters
 
@@ -372,14 +385,14 @@ void Close(uint8_t* base, const char* why) {
   Undress(base);
   g_step = Step::kClosed;
   g_chosen = 0;
-  g_pictures.clear();
+  DropPictures();
   run::SellerClosed(g_player, g_visit);
 }
 
 // The page of our own instead.
 void OpenOwnPage() {
   g_step = Step::kClosed;
-  g_pictures.clear();
+  DropPictures();
   run::OpenShopPage(g_player, g_visit);
 }
 
@@ -412,7 +425,7 @@ bool StoreOpens(uint8_t* base, uint32_t actor, uint32_t player, uint32_t visit) 
     return false;
   }
   g_wares.clear();
-  g_pictures.clear();
+  DropPictures();
   for (const run::SellerWare& ware : run::SellerWares()) {
     if (g_wares.size() == skylanders::portal::run::kShopSize) break;
     g_wares.push_back(ware.skylander);
@@ -498,7 +511,17 @@ void StoreChecked(PPCContext& ctx, uint8_t* base, uint32_t op, uint32_t before) 
     Store(base, money + kNumber, coins);
     return;
   }
-  Buy();
+  // The menu writes the coins less the price. Anything else is another player's gold meanwhile, reckoned from the coins the
+  // get above answered: not a purchase, and not to be written either.
+  const uint32_t val = ParameterNamed(ctx, base, ops, before > kFromParameters ? before - kFromParameters : 0, before, "val");
+  const uint32_t number = val ? Load(base, val + kNumber) : 0;
+  const int32_t left = int32_t(run::CurrentChoices().coins) - int32_t(skylanders::portal::run::kShopPrice);
+  if (val && int32_t(number) != left && std::bit_cast<float>(number) != float(left)) {
+    REXLOG_INFO("Shop: {:08X} to be saved as gold is no purchase ({} would be), left out", number, left);
+  } else {
+    if (!val) REXLOG_WARN("Shop: the value to be saved was not found, taken for the purchase");
+    Buy();
+  }
   Store(base, kPosition, yes);  // "the value is there already": nothing is written
 }
 
