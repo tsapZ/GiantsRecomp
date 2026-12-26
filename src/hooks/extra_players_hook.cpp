@@ -66,6 +66,8 @@
 //     own distances, by the entry's "immobilize", which "Minion - Check for Minion Appropriate Ground" acts on (it measures
 //     everybody but player 1 against player 1). When the others leave him behind, his camera target goes over to player 1, so
 //     the picture gets no wider than for two, and a few seconds later he is fetched (10.).
+// 16. His panel. Everything the game shows of a player hangs on the entry's "hud main container", which "Portal - Join/Unjoin
+//     Player" puts into the lower left corner, and for player 2 into the lower right. Player 3's goes to the middle between them.
 //
 // All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
 
@@ -779,6 +781,23 @@ void WeighCamera(uint8_t* base, uint32_t info) {
   }
 }
 
+// ---- 16. His panel --------------------------------------------------------------------------------------------------------
+
+// The container is a tfbSpriteInfo (820E22E8). The scripts' "alignment" (accessor BFBFBEC4, setter sub_821EF0F8) is bits 8 to 11
+// of the word at +0xA8, "align to parent" (BFBFBEEC, sub_821EF128) bits 12 to 15, both counted top-left, top-middle, top-right
+// and so on: the join writes 6 (bottom left) into both, for player 2 then 8 (bottom right). 7 is the middle of that row. The
+// setters write these bits and nothing else, so this does what one more line in that script would do. Each join makes a new
+// container: looked at before each turn of the players' loop.
+void PlacePanel(uint8_t* base) {
+  constexpr uint32_t kSprite = 0x820E22E8, kProperties = 0xA8, kBoth = 0xFF00, kLeft = 0x6600, kMiddle = 0x7700;
+  const uint32_t container = Target(base, Item(base, g_players, 2), "hud main container");
+  if (!Is(base, container, kSprite)) return;
+  const uint32_t properties = Word(base, container + kProperties);
+  if ((properties & kBoth) != kLeft) return;
+  SetWord(base, container + kProperties, (properties & ~kBoth) | kMiddle);
+  REXLOG_INFO("Extra players: player 3's panel {:08X} goes to the middle", container);
+}
+
 // ---- 9. A place of his own ----------------------------------------------------------------------------------------------
 
 // Whether the loop tries places around an actor: "loop value (8)", and one of the next ops sets the angle to 45 times this
@@ -851,6 +870,7 @@ REX_HOOK_RAW(sub_821E2530) {
   static bool told = false;
   if (g_players) {
     KeepRecord(base);
+    PlacePanel(base);
     AimCamera(ctx, base);
     LogPlayers(base);
   } else if (!told && !ListOf(base, list, "Player Joined Data")) {
