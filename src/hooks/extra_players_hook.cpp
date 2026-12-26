@@ -274,6 +274,7 @@ Extra* g_reconnects = nullptr;  // "Save - Attempt Reconnect Tag" has found this
 uint32_t g_refused_list = 0;  // a list that would not grow, not tried again
 uint32_t g_copy = 0;          // a loaded object of an extra player while it is in the portal's list; one at a time
 Extra* g_copy_of = nullptr;   // whose
+uint32_t g_copy_again = 0;    // how often it was offered again, see OfferAgain
 uint32_t g_room = 0;                  // the game's places for characters, once it has made some for the extra players
 uint32_t g_loops = 0;                 // the players' loops so far, two a frame: the measure of time that stands still with the scripts
 
@@ -1571,6 +1572,7 @@ bool Offer(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t objects) {
   }
   g_copy = copy;
   g_copy_of = &p;
+  g_copy_again = 0;
   p.offered_at = g_loops;
   p.plays_copy = copies;
   p.copies_again = false;
@@ -1578,6 +1580,27 @@ bool Offer(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t objects) {
   REXLOG_INFO("Extra players: player {} gets a copy {:08X} of {} loaded object {:08X}", p.Player(), copy,
               source == Kept(base, p, kFigureSlot) ? "his own" : "player 1's", source);
   return true;
+}
+
+// The copy still waits, but the scripts no longer see it: its "changed" is 0 or its "no entry" 1. When a figure comes on or off the
+// portal in the moment a copy is offered, the portal leaves its state "In Game" for a second, and "World Entry - Enter -> In Game" (ops 25
+// and 30) sets both without letting the copy in. Without this the player stayed away for good, and as only one copy is offered at a time,
+// nobody else came in or got a figure any more. Half a second apart; after ten times it is taken back, and he gets a new one.
+void OfferAgain(PPCContext& ctx, uint8_t* base, uint32_t objects) {
+  if (Number(base, g_copy, "changed") == 1 && Number(base, g_copy, "no entry") == 0) return;
+  if (g_loops - g_copy_of->offered_at < 60) return;
+  if (++g_copy_again > 10) {
+    Call(sub_82259330, ctx, base, objects, 3);
+    REXLOG_WARN("Extra players: player {}'s copy {:08X} does not come in, it is taken back", g_copy_of->Player(), g_copy);
+    g_copy = 0;
+    g_offer_failed_at = g_loops;
+    return;
+  }
+  REXLOG_INFO("Extra players: player {}'s copy {:08X} was passed over (changed {}, no entry {}), it is offered again",
+              g_copy_of->Player(), g_copy, Number(base, g_copy, "changed"), Number(base, g_copy, "no entry"));
+  g_copy_of->offered_at = g_loops;
+  SetNumber(base, g_copy, "no entry", 0);
+  SetNumber(base, g_copy, "changed", 1);
 }
 
 // Called when the portal's scripts look for loaded objects that changed ("In Game - Logic - 0 - Need to Enter Object": they
@@ -1602,7 +1625,8 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   }
   if (g_copy) {
     // On the field: out of the portal's list. The entry's "loaded data" keeps the struct.
-    if (Number(base, g_copy, "entered") != 1 || Number(base, g_copy, "changed") != 0) return;
+    if (Number(base, g_copy, "entered") != 1) return OfferAgain(ctx, base, objects);
+    if (Number(base, g_copy, "changed") != 0) return;
     Call(sub_82259330, ctx, base, objects, 3);
     REXLOG_INFO("Extra players: player {}'s copy {:08X} has entered", g_copy_of->Player(), g_copy);
     g_copy = 0;
