@@ -77,6 +77,9 @@
 //     well. The loaded character enters its own description into our loaded object, which then is what his copies are made
 //     from (4.) instead of player 1's. Taken off the portal he plays on, and what he earns is not saved: there is no toy to write.
 //     The portal's scripts go on using character places 0 and 1: where they pick one, the others are left out of the list.
+// 19. Experience. The balls go to the first or the last player, whoever has less this session, and "Award Experience" gives them
+//     to player 2's figure when that one's actor collected them, else to player 1's. With a figure of his own player 3 takes his
+//     turn as "the last", and what his actor collects goes to his figure. As a copy he earns for player 1's figure.
 //
 // All of it runs on the scripts' one thread, 17. when the game starts, before there are scripts. With the setting off every hook goes straight to the game's function.
 
@@ -183,6 +186,8 @@ bool g_third_exits = false;       // "Portal - Exit Object" runs for player 3's 
 uint32_t g_third_asked_at = 0;    // the check "is this actor player 1's?" when the last one was about player 3's, else 0
 bool g_third_is_placed = false;   // the scripts look for a place for player 3
 bool g_last_is_third = false;     // for the one op that runs now
+uint32_t g_third_shares = 0;      // the macro that shares out experience, while player 3 takes his turn as the last in it
+bool g_third_is_awarded = false;  // "Award Experience" runs for player 3's actor
 enum class Aim { kNone, kReference, kNumber };
 uint32_t g_third_held = 0;        // since which loop his leash holds him, 0: it does not; moved on while its macro runs
 Aim g_third_aims = Aim::kNone;    // player 3's camera target is being added: what of player 2's there is still to be kept away
@@ -354,9 +359,9 @@ bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
 
 // A use-macro op (sub_821C4490) puts its macro here (lis -32149, addi -6780) and the one before into the macro's +0x34; the end of
 // the macro (sub_821C4738) puts that one back. A macro's name is at +8. So any op's hook can ask in which macro the op stands.
-constexpr uint32_t kRunningMacro = 0x826AE584;
+constexpr uint32_t kRunningMacro = 0x826AE584, kMacroBefore = 0x34;
 
-enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures };
+enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures, kSharesExperience, kAwardsExperience };
 struct MacroName {
   std::string_view name;
   Macro macro;
@@ -373,6 +378,8 @@ constexpr MacroName kMacros[] = {
     {"Portal Control - Portal - Logic - 80 - Condition - Num Tags = Num Players", Macro::kCountsFigures},
     {"Portal Control - Portal - Logic - 90 - Condition - Unassigned Tag", Macro::kCountsFigures},
     {"Portal Control - Global - Action - Create Loaded Object", Macro::kCountsFigures},
+    {"XP Balls - Distibute Evenly in Co-Op", Macro::kSharesExperience},  // the game's own spelling
+    {"Game - Award Experience", Macro::kAwardsExperience},
 };
 
 // Asked for some of the ops only. Each macro's name is compared once: kept by the macro's address and its name's, as a level's macros
@@ -1248,6 +1255,8 @@ REX_HOOK_RAW(sub_821E2530) {
   g_third_enters = g_third_exits = g_third_is_placed = false;
   g_third_aims = Aim::kNone;
   g_third_asked_at = 0;
+  g_third_shares = 0;
+  g_third_is_awarded = false;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
   g_players = ThirdEntry(ctx, base, list) ? list : 0;
@@ -1329,6 +1338,13 @@ bool AllThree(uint8_t* base, uint32_t list) {
 REX_HOOK_RAW(sub_821D4938) {
   const uint32_t list = ctx.r3.u32;
   if (!On() || !g_players || g_last_is_third || !AllThree(base, list)) return __imp__sub_821D4938(ctx, base);
+  // 19. In that macro, and in the one it calls: a macro's parameters are worked out when it runs already.
+  if (g_third_shares) {
+    const uint32_t running = Word(base, kRunningMacro);
+    if (running == g_third_shares || (Object(running) && Word(base, running + kMacroBefore) == g_third_shares)) {
+      return __imp__sub_821D4938(ctx, base);
+    }
+  }
   // The function reads items[count - 1] and asks that entry for itself; nothing in between looks at the list.
   SetWord(base, list + 8, 2);
   __imp__sub_821D4938(ctx, base);
@@ -1358,6 +1374,16 @@ bool WithThirdController(GuestFunction function, PPCContext& ctx, uint8_t* base)
   return true;
 }
 
+// An op, with player 3's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
+// +0x1C and goes on in that object, and the op holds a reference of its own to it: a pointer swapped and put back stays
+// counted right. The place an actor reference keeps next to its pointer is copied from the actor (setter sub_821D73B0).
+void WithThirdActor(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t reference) {
+  const uint32_t second = Word(base, reference + 0x1C);
+  SetWord(base, reference + 0x1C, Kept(base, kActorSlot));
+  function(ctx, base);
+  SetWord(base, reference + 0x1C, second);
+}
+
 }  // namespace
 
 // "Game - Activate/Deactivate Minion" asks first whether its parameter "player", a controller, is player 1's, else it takes
@@ -1367,6 +1393,13 @@ REX_HOOK_RAW(sub_821D7948) {
   if (!On() || !g_third_controller) return __imp__sub_821D7948(ctx, base);
   const uint32_t op = ctx.r3.u32, left = Word(base, op + 0x1C), right = Word(base, op + 0x24);
   if (IsTether(base, left)) HoldThird(base);
+  // 19. "Did player 2's actor collect it?" (op 6): yes for player 3's, and the last player it takes then is he (op 7).
+  if (const uint32_t second = PathIs(base, left, "minion") ? SecondActor(base, right) : 0;
+      second && Kept(base, kActorSlot) && RunningMacro(base) == Macro::kAwardsExperience && PlaysOwn(base) &&
+      ObjectAt(ctx, base, left) == Kept(base, kActorSlot)) {
+    g_third_is_awarded = true;
+    return WithThirdActor(__imp__sub_821D7948, ctx, base, second);
+  }
   // 14. The first "is it the second controller's?" has player 2's actor reference behind it, then its camera target (op 242).
   if (const uint32_t next = op + kCheckSize; g_third_enters && Word(base, next) == kSetReference &&
                                              IsSecondController(base, right) && SecondActor(base, Word(base, next + 0x1C))) {
@@ -1425,16 +1458,6 @@ bool ExitFindsPlayer(uint8_t* base, uint32_t op) {
   return a && b && Named(base, a + 0x1C, "input loaded data") && Named(base, b + 0x1C, "owner");
 }
 
-// The op, with player 3's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
-// +0x1C and goes on in that object, and the op holds a reference of its own to it: a pointer swapped and put back stays
-// counted right. The place an actor reference keeps next to its pointer is copied from the actor (setter sub_821D73B0).
-void WithThirdActor(PPCContext& ctx, uint8_t* base, uint32_t reference) {
-  const uint32_t second = Word(base, reference + 0x1C);
-  SetWord(base, reference + 0x1C, Kept(base, kActorSlot));
-  __imp__sub_821D8408(ctx, base);
-  SetWord(base, reference + 0x1C, second);
-}
-
 }  // namespace
 
 REX_HOOK_RAW(sub_821D8408) {
@@ -1442,6 +1465,23 @@ REX_HOOK_RAW(sub_821D8408) {
   const uint32_t op = ctx.r3.u32, target = Word(base, op + 0x1C), source = Word(base, op + 0x20);
 
   if (const uint32_t tags = FiguresCounted(ctx, base, source)) return WithoutHisFigure(__imp__sub_821D8408, ctx, base, tags);  // 18.
+
+  if (g_third_is_awarded && PathIs(base, target, "joined data")) {
+    g_third_is_awarded = false;
+    g_last_is_third = true;
+    __imp__sub_821D8408(ctx, base);
+    g_last_is_third = false;
+    static uint32_t told = 0;
+    if (told++ < 5) REXLOG_INFO("Extra players: experience for player 3's figure");
+    return;
+  }
+  // 19. The sharing macro takes the last player's sum (op 5) before it asks who has less.
+  if (PathIs(base, target, "P2 XP Val") && RunningMacro(base) == Macro::kSharesExperience) {
+    const int32_t second = Number(base, Item(base, g_players, 1), "Co-Op XP this session");
+    const uint32_t third = Item(base, g_players, 2);
+    const bool his = PlaysOwn(base) && Target(base, third, "minion") && Number(base, third, "Co-Op XP this session") < second;
+    g_third_shares = his ? Word(base, kRunningMacro) : 0;
+  }
 
   // 9. Whose place is looked for next: "Portal - Exit Object", "Portal - Respawn Player" and "Game - Init Minions in Level"
   // set "joined scr" to the player's entry (ops 14, 8 and 141), "Portal - Enter Object" sets the entry's "loaded data" to the
@@ -1484,7 +1524,7 @@ REX_HOOK_RAW(sub_821D8408) {
   if (g_third_exits) {
     // Its ops 35 and 36: "Actor Scratch G1" gets the actor, "controller scr" the controller, which then goes into
     // "Activate/Deactivate Minion" as "player".
-    if (const uint32_t second = SecondActor(base, source)) return WithThirdActor(ctx, base, second);
+    if (const uint32_t second = SecondActor(base, source)) return WithThirdActor(__imp__sub_821D8408, ctx, base, second);
     if (PathIs(base, target, "controller scr")) {
       g_third_exits = false;
       if (!IsSecondController(base, source) || !WithThirdController(__imp__sub_821D8408, ctx, base)) {
@@ -1499,7 +1539,7 @@ REX_HOOK_RAW(sub_821D8408) {
   // "Activate/Deactivate Minion" for player 3. Its ops 36 and 37: "actor scratch" gets the player's old actor, which it then
   // takes off the field, and the named reference is cleared.
   if (const uint32_t second = SecondActor(base, source); second && PathIs(base, target, "actor scratch")) {
-    return WithThirdActor(ctx, base, second);
+    return WithThirdActor(__imp__sub_821D8408, ctx, base, second);
   }
   if (SecondActor(base, target)) {
     if (g_third_aims == Aim::kReference) {  // op 243: the reference stays player 2's, player 3's actor is known since op 192
