@@ -184,31 +184,71 @@ bool On() {
 }
 
 uint32_t g_players = 0;           // the players' list with three entries, as seen by the last loop; 0 = none
-uint32_t g_third_controller = 0;  // player 3's controller object while he plays, else 0
-uint32_t g_third_pad = 0;         // the last one he had: "Unjoin" clears "playing" before his Skylander is taken off
-bool g_third_enters = false;      // the macro that runs was handed player 3's controller
-bool g_third_exits = false;       // "Portal - Exit Object" runs for player 3's object
-uint32_t g_third_asked_at = 0;    // the check "is this actor player 1's?" when the last one was about player 3's, else 0
-bool g_third_is_placed = false;   // the scripts look for a place for player 3
-bool g_last_is_third = false;     // for the one op that runs now
-uint32_t g_third_shares = 0;      // the macro that shares out experience, while player 3 takes his turn as the last in it
-bool g_third_is_awarded = false;  // "Award Experience" runs for player 3's actor
 enum class Aim { kNone, kReference, kNumber };
-uint32_t g_third_held = 0;        // since which loop his leash holds him, 0: it does not; moved on while its macro runs
-Aim g_third_aims = Aim::kNone;    // player 3's camera target is being added: what of player 2's there is still to be kept away
-uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
-uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
-bool g_plays_copy = false;        // what he came in with last was made from player 1's figure, not from his own
-constexpr uint32_t kScratchSize = 48;
-uint32_t g_scratch = 0;           // guest bytes: values to hand over, then the counted pointers below
-constexpr uint32_t kActorSlot = 16;   // "Minion - Player 3": his actor from its spawn until it is taken off the field
-constexpr uint32_t kObjectSlot = 20;  // his loaded object, also when "Unjoin" has cleared the entry's "loaded data"
-constexpr uint32_t kTagSlot = 24;     // his figure's "Portal - Tag Data"; counted, or a new figure's could lie at the same address
-constexpr uint32_t kFigureSlot = 28;  // the loaded object of that figure, complete: his copies are made from it
-constexpr uint32_t kLoadingSlot = 32; // the same while it loads
-constexpr uint32_t kFirstTagSlot = 36;   // the records of player 1's and 2's figures when player 3's became his
-constexpr uint32_t kSecondTagSlot = 40;
-constexpr uint32_t kWaitingSlot = 44;    // a third figure's record, before it is player 3's
+
+// An extra player: player 3 is the first, player 4 the second. Everything a hook remembers about one of them stands here, once for
+// each; the hooks ask which of the two a script is about.
+struct Extra {
+  uint32_t index;           // of the entry in the players' list, which is also the "owner" of a loaded object
+  uint32_t slots;           // where the counted pointers begin in g_scratch
+  uint32_t controller = 0;  // the controller object while this one plays, else 0
+  uint32_t pad = 0;         // the last one: "Unjoin" clears "playing" before the Skylander is taken off
+  uint32_t held = 0;        // since which loop the leash holds this one, 0: it does not; moved on while its macro runs
+  bool held_told = false;
+  bool camera_away = false;   // the camera target follows player 1 for now
+  bool plays_copy = false;    // what this one came in with last was made from player 1's figure, not from an own one
+  bool copies_again = false;  // the figure that is played is not this one's any more: player 1's Skylander again
+  uint32_t looked = 0;        // when OfferCopy last looked whether this one has to come in again
+  uint32_t lost_at = 0;       // ForgetLostActor
+  uint32_t fine = 0, tries = 0, told = 0;  // ComesAgain
+  // 18. A figure of its own; only player 3 has one so far.
+  uint32_t waits_since = 0;   // the loop at which the figure in kWaitingSlot was first seen
+  uint32_t claimed_at = 0;    // the loop at which this one's figure became its own
+  bool drop_load = false;     // the character that loads is of a figure that is not this one's any more
+  int32_t known_serial = 0;   // the figure that was surely this one's and is off the portal, 0: none
+  int32_t known_id = 0;
+  int32_t failed_toy = 0;     // the serial number of a figure that could not be loaded, and how often: three times, then only when put on anew
+  uint32_t failed_times = 0;
+  bool portal_gone = false;   // it went together with player 1's and 2's: the portal itself was away
+  bool others_there = false;  // players 1 and 2 had theirs on the portal when this one's was last seen there
+  uint32_t load_from = 0;     // the loop at which the load that runs was asked for
+  uint32_t load_busy = 0;     // the last loop at which the game loaded anything, or that one
+  uint32_t played = 0;        // OwnFigure
+  uint32_t on_at = 0, off_told_at = 0;  // TellFigureOff
+  int Player() const { return int(index) + 1; }
+};
+
+// Guest bytes: values to hand over, then the counted pointers of each extra player.
+constexpr uint32_t kValuesSize = 16, kSlotsSize = 32, kScratchSize = kValuesSize + 2 * kSlotsSize;
+constexpr uint32_t kActorSlot = 0;    // "Minion - Player 3" or 4: the actor from its spawn until it is taken off the field
+constexpr uint32_t kObjectSlot = 4;   // the loaded object, also when "Unjoin" has cleared the entry's "loaded data"
+constexpr uint32_t kTagSlot = 8;      // the figure's "Portal - Tag Data"; counted, or a new figure's could lie at the same address
+constexpr uint32_t kFigureSlot = 12;  // the loaded object of that figure, complete: the copies are made from it
+constexpr uint32_t kLoadingSlot = 16; // the same while it loads
+constexpr uint32_t kFirstTagSlot = 20;   // the records of player 1's and 2's figures when this one's became its own
+constexpr uint32_t kSecondTagSlot = 24;
+constexpr uint32_t kWaitingSlot = 28;    // a third figure's record, before it is player 3's
+uint32_t g_scratch = 0;
+
+std::array<Extra, 2> g_extras{{{2, kValuesSize}, {3, kValuesSize + kSlotsSize}}};
+Extra& g_third = g_extras[0];
+
+// Which of the two the running script is about, null: neither. All of them end with the players' next loop.
+Extra* g_enters = nullptr;   // the macro that runs was handed this one's controller
+Extra* g_exits = nullptr;    // "Portal - Exit Object" runs for this one's object
+Extra* g_asked = nullptr;    // the check "is this actor player 1's?" was about this one's when it was last asked
+uint32_t g_asked_at = 0;     // that check
+Extra* g_placed = nullptr;   // the scripts look for a place for this one
+Extra* g_last = nullptr;     // "last" means this one, for the one op that runs now
+Extra* g_shares = nullptr;   // takes a turn as the last in the macro that shares out experience
+uint32_t g_shares_in = 0;    // that macro
+Extra* g_awarded = nullptr;  // "Award Experience" runs for this one's actor
+Extra* g_aims_for = nullptr;  // this one's camera target is being added
+Aim g_aims = Aim::kNone;     // and what of player 2's there is still to be kept away
+Extra* g_reconnects = nullptr;  // "Save - Attempt Reconnect Tag" has found this one's object and not linked it yet
+uint32_t g_refused_list = 0;  // a list that would not grow, not tried again
+uint32_t g_copy = 0;          // a loaded object of an extra player while it is in the portal's list; one at a time
+Extra* g_copy_of = nullptr;   // whose
 bool g_room = false;                  // the game has four places for characters
 uint32_t g_loops = 0;                 // the players' loops so far, two a frame: the measure of time that stands still with the scripts
 
@@ -335,11 +375,33 @@ uint32_t Grow(PPCContext& ctx, uint8_t* base, uint32_t list) {
   return Count(base, list) == count + 1 ? Item(base, list, count) : 0;
 }
 
-// Player 3's actor and loaded object (kActorSlot, kObjectSlot), kept with the game's own counted assign: neither can be freed
-// while it stands here, as with the game's references.
-uint32_t Kept(uint8_t* base, uint32_t slot) { return g_scratch ? Word(base, g_scratch + slot) : 0; }
-void Keep(PPCContext& ctx, uint8_t* base, uint32_t slot, uint32_t object) {
-  if (Scratch(base)) Call(sub_82187250, ctx, base, g_scratch + slot, object);
+// An extra player's actor, loaded object and the others (kActorSlot to kWaitingSlot), kept with the game's own counted assign: none can be
+// freed while it stands here, as with the game's references.
+uint32_t Kept(uint8_t* base, const Extra& p, uint32_t slot) { return g_scratch ? Word(base, g_scratch + p.slots + slot) : 0; }
+void Keep(PPCContext& ctx, uint8_t* base, const Extra& p, uint32_t slot, uint32_t object) {
+  if (Scratch(base)) Call(sub_82187250, ctx, base, g_scratch + p.slots + slot, object);
+}
+
+// The extra player for whom `is` holds, or null.
+template <typename Is>
+Extra* Which(Is is) {
+  for (Extra& p : g_extras) {
+    if (is(p)) return &p;
+  }
+  return nullptr;
+}
+bool AnyPlays() {
+  return Which([](const Extra& p) { return p.controller != 0; }) != nullptr;
+}
+Extra* ByController(uint32_t controller) {
+  return controller ? Which([&](const Extra& p) { return p.controller == controller; }) : nullptr;
+}
+Extra* ByEntry(uint8_t* base, uint32_t entry) {
+  return entry ? Which([&](const Extra& p) { return Item(base, g_players, p.index) == entry; }) : nullptr;
+}
+// By what is kept of him: the actor (kActorSlot) or the loaded object (kObjectSlot).
+Extra* ByKept(uint8_t* base, uint32_t slot, uint32_t object) {
+  return object ? Which([&](const Extra& p) { return Kept(base, p, slot) == object; }) : nullptr;
 }
 
 // The named actor reference "Minion - Player 1" or "2" when that is the whole path, or 0. A global's name is at +8.
@@ -654,7 +716,7 @@ void LogPlayers(uint8_t* base) {
   // Who was hit, and who got what: "player stat tracking" counts what the entry's own Skylander did.
   static std::string told_fight;
   static Clock::time_point fought;
-  if (const auto now = Clock::now(); g_third_controller && now - fought >= std::chrono::milliseconds(500)) {
+  if (const auto now = Clock::now(); AnyPlays() && now - fought >= std::chrono::milliseconds(500)) {
     fought = now;
     std::string fight;
     for (uint32_t i = 0; i < 3; ++i) {
@@ -699,28 +761,28 @@ uint32_t PortalList(uint8_t* base, std::string_view name) {
   return SetList(base, reference ? Field(base, Word(base, reference + 0x1C), name) : 0);
 }
 
-// Whether player 3 is on the field, or was last, with the figure that is his own.
-bool PlaysOwn(uint8_t* base) {
-  const uint32_t info = Target(base, Kept(base, kFigureSlot), "object info");
-  return g_third_controller && info && Target(base, Kept(base, kObjectSlot), "object info") == info;
+// Whether an extra player is on the field, or was last, with the figure that is his own.
+bool PlaysOwn(uint8_t* base, Extra& p) {
+  const uint32_t info = Target(base, Kept(base, p, kFigureSlot), "object info");
+  return p.controller && info && Target(base, Kept(base, p, kObjectSlot), "object info") == info;
 }
 
 // Whether what he earns has a figure of its own to go to. "Award Experience" (ops 19 and 30) and "Award Money" (20 and 48) both write to
 // the entry's "loaded data.object info.tag data": so the entry is asked, not the figure loaded last, which he may not play yet (it
 // loads, a scene runs, player 1 is not in the field). While he plays a copy both entries have the same object info, and the script's
 // "else, player 1" is right. Only reads.
-bool EarnsForHimself(uint8_t* base) {
+bool EarnsForHimself(uint8_t* base, Extra& p) {
   const auto played = [&](uint32_t i) { return Target(base, Target(base, Item(base, g_players, i), "loaded data"), "object info"); };
-  const uint32_t info = played(2);
-  return g_third_controller && info && info != played(0);
+  const uint32_t info = played(p.index);
+  return p.controller && info && info != played(0);
 }
 
-// Whether player 3's figure gets accolades of its own. "Accolade Progress For All Players Playing" (op 6) goes through all entries and
+// Whether an extra player's figure gets accolades of its own. "Accolade Progress For All Players Playing" (op 6) goes through all entries and
 // counts for each one's "minion description": a copy's is player 1's own ("minion additional info" of the same "object info"), and player 1's
 // toy would get everything twice. Without a description the macro behind it looks for a player itself.
-bool HasOwnAccolades(uint8_t* base) {
+bool HasOwnAccolades(uint8_t* base, Extra& p) {
   const auto figure = [&](uint32_t i) { return Target(base, Item(base, g_players, i), "minion description"); };
-  const uint32_t own = figure(2), first = figure(0);
+  const uint32_t own = figure(p.index), first = figure(0);
   return own && own != first && Target(base, own, "tag data") != Target(base, first, "tag data");
 }
 
@@ -780,26 +842,15 @@ bool OthersMayChange(uint8_t* base) {
 // In the players' loops, 120 a second at 60 frames. Three seconds is long enough to put a new figure beside the old one and take the
 // old one off; five more, and it is surely player 3's.
 constexpr uint32_t kWait = 360, kUnsure = 600;
-uint32_t g_waits_since = 0;   // the loop at which the figure in kWaitingSlot was first seen
-uint32_t g_claimed_at = 0;    // the loop at which his figure became his
-bool g_drop_load = false;     // the character that loads is of a figure that is not his any more
-bool g_copies_again = false;  // the figure he plays is not his any more: he takes player 1's Skylander again
-int32_t g_known_serial = 0;   // the figure that was surely his and is off the portal, 0: none
-int32_t g_known_id = 0;
-int32_t g_failed_toy = 0;     // the serial number of a figure that could not be loaded, and how often: three times, then only when put on anew
-uint32_t g_failed_times = 0;
-bool g_portal_gone = false;   // it went together with player 1's and 2's: the portal itself was away
-bool g_others_there = false;  // players 1 and 2 had theirs on the portal when his was last seen there
-
-void Claim(PPCContext& ctx, uint8_t* base, uint32_t tag) {
-  Keep(ctx, base, kTagSlot, tag);
-  Keep(ctx, base, kWaitingSlot, 0);
-  g_known_serial = 0;
+void Claim(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tag) {
+  Keep(ctx, base, p, kTagSlot, tag);
+  Keep(ctx, base, p, kWaitingSlot, 0);
+  p.known_serial = 0;
   for (uint32_t i = 0; i < 2; ++i) {
-    Keep(ctx, base, i ? kSecondTagSlot : kFirstTagSlot, Target(base, Target(base, Item(base, g_players, i), "loaded data"), "tag data"));
+    Keep(ctx, base, p, i ? kSecondTagSlot : kFirstTagSlot, Target(base, Target(base, Item(base, g_players, i), "loaded data"), "tag data"));
   }
-  g_claimed_at = g_loops;
-  g_failed_times = 0;
+  p.claimed_at = g_loops;
+  p.failed_times = 0;
   REXLOG_INFO("Extra players: figure {} on the portal is player 3's", Number(base, tag, "toy id"));
 }
 
@@ -807,15 +858,15 @@ void Claim(PPCContext& ctx, uint8_t* base, uint32_t tag) {
 // one was off. It is theirs, the portal's scripts see it again at once. What player 3 plays gets player 1's record from before: if that
 // figure is still on, he earns for it as a copy does, else for a record that is no longer in the save script's list and is never
 // written, as with every figure that was taken off. Then he comes in again as a copy.
-void GiveBack(PPCContext& ctx, uint8_t* base, uint32_t tag) {
-  const uint32_t live = Kept(base, kObjectSlot);
+void GiveBack(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tag) {
+  const uint32_t live = Kept(base, p, kObjectSlot);
   if (Target(base, live, "tag data") == tag) {
-    BelongsTo(ctx, base, live, Kept(base, kFirstTagSlot));
-    g_copies_again = true;
+    BelongsTo(ctx, base, live, Kept(base, p, kFirstTagSlot));
+    p.copies_again = true;
   }
-  g_drop_load = Kept(base, kLoadingSlot) != 0;
-  Keep(ctx, base, kFigureSlot, 0);
-  Keep(ctx, base, kTagSlot, 0);
+  p.drop_load = Kept(base, p, kLoadingSlot) != 0;
+  Keep(ctx, base, p, kFigureSlot, 0);
+  Keep(ctx, base, p, kTagSlot, 0);
   REXLOG_INFO("Extra players: figure {} was not meant for player 3, another player's went off: he gives it back", Number(base, tag, "toy id"));
 }
 
@@ -823,34 +874,34 @@ void GiveBack(PPCContext& ctx, uint8_t* base, uint32_t tag) {
 // while player 1's or 2's is missing there or may be changed: then the next one is theirs. The figure he had is his again at once,
 // known by its numbers. A portal that was away for a moment takes all records with it ("Save - Manage Portal Tags" ops 98 to 109), and
 // the figures come back one by one: then his does not wait for the other two, or "Create Loaded Object" would give it a place of theirs.
-void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
-  if (const uint32_t tag = Kept(base, kTagSlot)) {
+void ClaimFigure(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tags) {
+  if (const uint32_t tag = Kept(base, p, kTagSlot)) {
     if (Contains(base, tags, tag)) {
-      if (g_loops - g_claimed_at < kUnsure &&
-          (!Contains(base, tags, Kept(base, kFirstTagSlot)) || !Contains(base, tags, Kept(base, kSecondTagSlot)))) {
-        GiveBack(ctx, base, tag);
+      if (g_loops - p.claimed_at < kUnsure &&
+          (!Contains(base, tags, Kept(base, p, kFirstTagSlot)) || !Contains(base, tags, Kept(base, p, kSecondTagSlot)))) {
+        GiveBack(ctx, base, p, tag);
       }
-      g_others_there = BothHaveTheirs(base, tags);
+      p.others_there = BothHaveTheirs(base, tags);
       return;
     }
     REXLOG_INFO("Extra players: player 3's figure {} is off the portal; he plays on, and nothing is saved until it is back",
                 Number(base, tag, "toy id"));
     // Not one that was his for a moment only: it goes through the wait again.
-    const bool sure = g_loops - g_claimed_at >= kUnsure;
-    g_known_serial = sure ? Number(base, tag, "toy serial") : 0;
-    g_known_id = Number(base, tag, "toy id");
-    g_portal_gone = g_others_there && !AnyHasTheirs(base, tags);
-    Keep(ctx, base, kTagSlot, 0);
+    const bool sure = g_loops - p.claimed_at >= kUnsure;
+    p.known_serial = sure ? Number(base, tag, "toy serial") : 0;
+    p.known_id = Number(base, tag, "toy id");
+    p.portal_gone = p.others_there && !AnyHasTheirs(base, tags);
+    Keep(ctx, base, p, kTagSlot, 0);
   }
-  if (!g_third_controller || !g_players || !g_room) return;
+  if (!p.controller || !g_players || !g_room) return;
   const bool both = BothHaveTheirs(base, tags);
-  if (both) g_portal_gone = false;
-  for (uint32_t i = 0; g_known_serial && (both || g_portal_gone) && i < Count(base, tags); ++i) {
+  if (both) p.portal_gone = false;
+  for (uint32_t i = 0; p.known_serial && (both || p.portal_gone) && i < Count(base, tags); ++i) {
     const uint32_t tag = Item(base, tags, i);
-    if (Number(base, tag, "toy serial") != g_known_serial || Number(base, tag, "toy id") != g_known_id || IsTaken(base, tag)) continue;
-    const uint32_t claimed_at = g_claimed_at;
-    Claim(ctx, base, tag);
-    g_claimed_at = claimed_at;  // nothing to be unsure about
+    if (Number(base, tag, "toy serial") != p.known_serial || Number(base, tag, "toy id") != p.known_id || IsTaken(base, tag)) continue;
+    const uint32_t claimed_at = p.claimed_at;
+    Claim(ctx, base, p, tag);
+    p.claimed_at = claimed_at;  // nothing to be unsure about
     return;
   }
   uint32_t found = 0;
@@ -863,29 +914,30 @@ void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
     if (Number(base, tag, "is item") != 0 || Number(base, tag, "toy serial") == 0 || !Target(base, tag, "toy load hint")) continue;
     if (Number(base, tag, "error state") <= 0 && !IsTaken(base, tag)) found = tag;
   }
-  if (found != Kept(base, kWaitingSlot)) {
-    Keep(ctx, base, kWaitingSlot, found);
-    g_waits_since = g_loops;
+  if (found != Kept(base, p, kWaitingSlot)) {
+    Keep(ctx, base, p, kWaitingSlot, found);
+    p.waits_since = g_loops;
     REXLOG_INFO("Extra players: {}", found ? "a third figure is on the portal, it waits" : "no third figure waits for player 3 any more");
   }
-  if (found && g_loops - g_waits_since >= kWait) Claim(ctx, base, found);
+  if (found && g_loops - p.waits_since >= kWait) Claim(ctx, base, p, found);
 }
 
 // His figure, or the one that may become his: neither is counted against two players.
-bool IsHisFigure(uint8_t* base, uint32_t tag) { return tag && (tag == Kept(base, kTagSlot) || tag == Kept(base, kWaitingSlot)); }
+bool IsHisFigure(uint8_t* base, Extra& p, uint32_t tag) { return tag && (tag == Kept(base, p, kTagSlot) || tag == Kept(base, p, kWaitingSlot)); }
 
 // The list of figures when a path leads to it from one of the scripts that count them and player 3's is in it, else 0.
 uint32_t FiguresCounted(PPCContext& ctx, uint8_t* base, uint32_t path) {
-  if (!g_third_controller && !Kept(base, kTagSlot)) return 0;
+  Extra& p = g_third;
+  if (!p.controller && !Kept(base, p, kTagSlot)) return 0;
   const uint32_t tags = StartsAt(base, path, "portal save control", "tag data");
   if (!tags || RunningMacro(base) != Macro::kCountsFigures) return 0;
-  ClaimFigure(ctx, base, tags);
-  return Contains(base, tags, Kept(base, kTagSlot)) || Contains(base, tags, Kept(base, kWaitingSlot)) ? tags : 0;
+  ClaimFigure(ctx, base, p, tags);
+  return Contains(base, tags, Kept(base, p, kTagSlot)) || Contains(base, tags, Kept(base, p, kWaitingSlot)) ? tags : 0;
 }
 
 // Runs an op with player 3's figure left out of that list.
 void WithoutHisFigure(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t tags) {
-  const Without his(base, tags, [&](uint32_t item) { return IsHisFigure(base, item); });
+  const Without his(base, tags, [&](uint32_t item) { return IsHisFigure(base, g_third, item); });
   function(ctx, base);
 }
 
@@ -905,28 +957,25 @@ uint32_t ReconnectsHis(PPCContext& ctx, uint8_t* base, uint32_t path, uint32_t& 
   const uint32_t control = Find(base, g_save_control), tag = Target(base, control, "loading tag data");
   const uint32_t tags = SetList(base, Field(base, control, "tag data")), objects = PortalList(base, "loaded objects");
   if (!tag || !tags || !objects) return 0;
-  ClaimFigure(ctx, base, tags);
-  object = Kept(base, PlaysOwn(base) ? kObjectSlot : kFigureSlot);
+  Extra& p = g_third;
+  ClaimFigure(ctx, base, p, tags);
+  object = Kept(base, p, PlaysOwn(base, p) ? kObjectSlot : kFigureSlot);
   const uint32_t before = Target(base, object, "tag data");
-  if (tag != Kept(base, kTagSlot) || before == tag || !SameToy(base, before, tag) || Contains(base, objects, object)) return 0;
+  if (tag != Kept(base, p, kTagSlot) || before == tag || !SameToy(base, before, tag) || Contains(base, objects, object)) return 0;
   return Count(base, objects) == 3 && Word(base, objects + 0xC) >= 4 && Object(Word(base, objects + 0x14)) ? objects : 0;
 }
-bool g_his_reconnects = false;  // from that op on until the macro links his object
-
 // The macro's "set reference" to the new record. Another difference than the game allows sets "error state" 10 (op 54): players 1 and 2
 // then get the toy as it is, through the portal screen, and "Create Loaded Object" (op 13) sets it back to 0. Nobody does that for
 // player 3, and the portal screen would come again and again: so it is done here. The toy's own values count then.
 void Reconnected(uint8_t* base) {
-  const uint32_t tag = Kept(base, kTagSlot);
+  Extra& p = *g_reconnects;
+  const uint32_t tag = Kept(base, p, kTagSlot);
   const bool differs = Number(base, tag, "error state") == 10;
   if (differs) SetNumber(base, tag, "error state", 0);
-  g_his_reconnects = false;
+  g_reconnects = nullptr;
   REXLOG_INFO("Extra players: player 3's figure {} is back on the portal, {}", Number(base, tag, "toy id"),
               differs ? "what he earned without it is lost: too much, or not only gold and experience" : "with what he earned without it");
 }
-
-uint32_t g_load_from = 0;     // the loop at which the load that runs was asked for
-uint32_t g_load_busy = 0;     // the last loop at which the game loaded anything, or that one
 
 // "Portal - Manage Load Queue" runs once a frame while it is in this set. The game puts it there with each request ("Portal - Load
 // Portal Object Stream" op 34) and takes it out with the last one, or at a level change: so it is put there again as long as we wait.
@@ -938,18 +987,18 @@ bool RunLoadQueue(PPCContext& ctx, uint8_t* base) {
   return true;
 }
 
-void GiveUpLoad(PPCContext& ctx, uint8_t* base, const char* why) {
-  const int32_t toy = Number(base, Field(base, Kept(base, kLoadingSlot), "tag"), "rfid");
-  g_failed_times = toy == g_failed_toy ? g_failed_times + 1 : 1;
-  g_failed_toy = toy;
-  Keep(ctx, base, kLoadingSlot, 0);
+void GiveUpLoad(PPCContext& ctx, uint8_t* base, Extra& p, const char* why) {
+  const int32_t toy = Number(base, Field(base, Kept(base, p, kLoadingSlot), "tag"), "rfid");
+  p.failed_times = toy == p.failed_toy ? p.failed_times + 1 : 1;
+  p.failed_toy = toy;
+  Keep(ctx, base, p, kLoadingSlot, 0);
   REXLOG_WARN("Extra players: player 3's figure is not loaded: {}. He keeps the Skylander he has", why);
 }
 
 // Asks for the figure's character as "Portal - Load Portal Object NEW" and "Portal - Load Portal Object Stream" do. Differences: the
 // place is ours, a legendary figure loads as the normal one of its kind, and no hat is loaded (both only change its looks).
-void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
-  const uint32_t live = Kept(base, kObjectSlot), streams = Find(base, g_streams);
+void StartLoad(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tag) {
+  const uint32_t live = Kept(base, p, kObjectSlot), streams = Find(base, g_streams);
   const uint32_t objects = PortalList(base, "loaded objects"), requests = PortalList(base, "load requests");
   const uint32_t loaded = SetList(base, Field(base, streams, "level streams loaded"));
   const uint32_t queue = SetList(base, Field(base, streams, "level stream queue"));
@@ -970,7 +1019,7 @@ void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
   }
   // The place he does not play from: loading takes away what is there. Place 2 is as good as 3, only its hat place is not free.
   const int32_t place = Number(base, live, "load slot") == 3 ? 2 : 3;
-  if (Number(base, Kept(base, kFigureSlot), "load slot") == place) Keep(ctx, base, kFigureSlot, 0);
+  if (Number(base, Kept(base, p, kFigureSlot), "load slot") == place) Keep(ctx, base, p, kFigureSlot, 0);
   // "System - Level Stream - Mark Unloaded": the queue takes a character that is listed with this place as loaded already.
   for (uint32_t i = Count(base, loaded); i-- > 0;) {
     const uint32_t stream = Item(base, loaded, i);
@@ -979,7 +1028,7 @@ void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
   const uint32_t name = Target(base, Target(base, tag, "toy load hint"), "level");
   // A loaded object as the portal's list makes them, but not left in it.
   const uint32_t object = Grow(ctx, base, objects);
-  Keep(ctx, base, kLoadingSlot, object);
+  Keep(ctx, base, p, kLoadingSlot, object);
   Call(sub_82259330, ctx, base, objects, 3);
   const uint32_t numbers = Field(base, object, "tag");
   const int32_t serial = Number(base, tag, "toy serial"), id = Number(base, tag, "toy id");
@@ -995,23 +1044,23 @@ void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
            SetNumber(base, request, "wait for level register", 1) && RunLoadQueue(ctx, base);
     if (!good) Call(sub_82259330, ctx, base, requests, 0);
   }
-  if (!good) return GiveUpLoad(ctx, base, "a field is not as expected");
-  g_load_from = g_load_busy = g_loops;
-  g_drop_load = false;
+  if (!good) return GiveUpLoad(ctx, base, p, "a field is not as expected");
+  p.load_from = p.load_busy = g_loops;
+  p.drop_load = false;
   REXLOG_INFO("Extra players: player 3's figure {} loads into character place {}", id, place);
 }
 
-void WatchLoad(PPCContext& ctx, uint8_t* base) {
+void WatchLoad(PPCContext& ctx, uint8_t* base, Extra& p) {
   // Ten seconds at 60 frames in which the game loads nothing at all: what was asked for does not come any more. A level change can take the
   // stream away, or the character's script did not find our object. A load that was seen took 24 loops. No limit while something
   // loads: a stream that never ends holds up the game's own loads as well, and is not ours to stop.
   constexpr uint32_t kTooLong = 1200;
-  const uint32_t object = Kept(base, kLoadingSlot), requests = PortalList(base, "load requests"), streams = Find(base, g_streams);
+  const uint32_t object = Kept(base, p, kLoadingSlot), requests = PortalList(base, "load requests"), streams = Find(base, g_streams);
   if (!requests || !streams) return;
   if (Target(base, streams, "loading level stream") || Count(base, SetList(base, Field(base, streams, "level stream queue")))) {
-    g_load_busy = g_loops;
+    p.load_busy = g_loops;
   }
-  const bool over = g_loops - g_load_busy > kTooLong;
+  const bool over = g_loops - p.load_busy > kTooLong;
   for (uint32_t i = 0; i < Count(base, requests); ++i) {
     if (Target(base, Item(base, requests, i), "loaded data") != object) continue;
     RunLoadQueue(ctx, base);
@@ -1019,7 +1068,7 @@ void WatchLoad(PPCContext& ctx, uint8_t* base) {
     // object of the first request, whosever that is then.
     if (over) {
       Call(sub_822593D0, ctx, base, requests, i);
-      GiveUpLoad(ctx, base, "its character did not come");
+      GiveUpLoad(ctx, base, p, "its character did not come");
     }
     return;
   }
@@ -1027,36 +1076,35 @@ void WatchLoad(PPCContext& ctx, uint8_t* base) {
   const uint32_t tag = Target(base, object, "tag data"), info = Target(base, object, "object info");
   // "Portal - Define Minion" takes the request away in its op 55 already and has written the description by op 113.
   if ((!Target(base, info, "spawned object") || !Target(base, info, "minion additional info")) && !over) return;
-  if (g_drop_load) {  // given back meanwhile: the character is there, but the figure's record is another player's now
-    g_drop_load = false;
-    Keep(ctx, base, kLoadingSlot, 0);
+  if (p.drop_load) {  // given back meanwhile: the character is there, but the figure's record is another player's now
+    p.drop_load = false;
+    Keep(ctx, base, p, kLoadingSlot, 0);
     return;
   }
   if (!tag || !info || Number(base, info, "type") != 0 || !Target(base, info, "spawned object") || !BelongsTo(ctx, base, object, tag)) {
-    return GiveUpLoad(ctx, base, "its character has no description");
+    return GiveUpLoad(ctx, base, p, "its character has no description");
   }
   SetTarget(ctx, base, info, "load hint structure", Target(base, tag, "toy load hint"));
   SetNumber(base, object, "load state", 3);
-  Keep(ctx, base, kFigureSlot, object);
-  Keep(ctx, base, kLoadingSlot, 0);
+  Keep(ctx, base, p, kFigureSlot, object);
+  Keep(ctx, base, p, kLoadingSlot, 0);
   REXLOG_INFO("Extra players: player 3's figure {} is loaded, object {:08X}, info {:08X}, after {} loops; it wears no hat",
-              Number(base, tag, "toy id"), object, info, g_loops - g_load_from);
+              Number(base, tag, "toy id"), object, info, g_loops - p.load_from);
 }
 
 // He plays a figure that is not on the portal. The game stops players 1 and 2 then and asks for theirs; its scripts for that know two
 // players. So he plays on, and a message says that it has to go back: after two seconds, not for a change of figures, and again every
 // minute. Put back, "Save - Attempt Reconnect Tag" gives the toy what he earned, but only below 500 of each. Not while the portal is
 // away: the game's own screen says that.
-void TellFigureOff(uint8_t* base) {
+void TellFigureOff(uint8_t* base, Extra& p) {
   constexpr uint32_t kOff = 240, kAgain = 7200;
-  static uint32_t on_at = 0, told_at = 0;
-  if (Kept(base, kTagSlot) || !PlaysOwn(base) || g_portal_gone) {
-    on_at = g_loops;
-    told_at = 0;
+  if (Kept(base, p, kTagSlot) || !PlaysOwn(base, p) || p.portal_gone) {
+    p.on_at = g_loops;
+    p.off_told_at = 0;
     return;
   }
-  if (g_loops - on_at < kOff || (told_at && g_loops - told_at < kAgain)) return;
-  told_at = g_loops;
+  if (g_loops - p.on_at < kOff || (p.off_told_at && g_loops - p.off_told_at < kAgain)) return;
+  p.off_told_at = g_loops;
   skylanders::PostPortalToast("Player 3's Skylander is off the portal.\nPut it back, or what it earns is lost.",
                               "Der Skylander von Spieler 3 steht nicht auf dem Portal.\nStell ihn zur\xC3\xBC" "ck, sonst geht verloren, was er "
                               "verdient.",
@@ -1065,52 +1113,51 @@ void TellFigureOff(uint8_t* base) {
 }
 
 // Before each turn of the players' loop.
-void OwnFigure(PPCContext& ctx, uint8_t* base) {
-  static uint32_t played = 0;
-  if (g_third_controller) played = g_loops;
+void OwnFigure(PPCContext& ctx, uint8_t* base, Extra& p) {
+  if (p.controller) p.played = g_loops;
   if (g_loops % 8 || !g_room) return;
   const uint32_t tags = SetList(base, Field(base, Find(base, g_save_control), "tag data"));
-  if (g_third_controller && tags) ClaimFigure(ctx, base, tags);  // while his character loads too: the figure may go back
-  if (Kept(base, kLoadingSlot)) return WatchLoad(ctx, base);
-  if (!g_third_controller) {
+  if (p.controller && tags) ClaimFigure(ctx, base, p, tags);  // while his character loads too: the figure may go back
+  if (Kept(base, p, kLoadingSlot)) return WatchLoad(ctx, base, p);
+  if (!p.controller) {
     // He has left: the figure is one too many for the game again, as it is without him.
-    if (g_loops - played > 240 && (Kept(base, kTagSlot) || Kept(base, kFigureSlot) || Kept(base, kWaitingSlot))) {
-      for (const uint32_t slot : {kTagSlot, kFigureSlot, kWaitingSlot, kFirstTagSlot, kSecondTagSlot}) Keep(ctx, base, slot, 0);
-      g_known_serial = 0;
+    if (g_loops - p.played > 240 && (Kept(base, p, kTagSlot) || Kept(base, p, kFigureSlot) || Kept(base, p, kWaitingSlot))) {
+      for (const uint32_t slot : {kTagSlot, kFigureSlot, kWaitingSlot, kFirstTagSlot, kSecondTagSlot}) Keep(ctx, base, p, slot, 0);
+      p.known_serial = 0;
       REXLOG_INFO("Extra players: player 3 has left, his figure is nobody's");
     }
     return;
   }
   if (!tags) return;
-  TellFigureOff(base);
-  const uint32_t tag = Kept(base, kTagSlot), own = Kept(base, kFigureSlot);
+  TellFigureOff(base, p);
+  const uint32_t tag = Kept(base, p, kTagSlot), own = Kept(base, p, kFigureSlot);
   if (!tag || Number(base, tag, "initial load complete") != 1) return;
   const int32_t serial = Number(base, tag, "toy serial");
   const uint32_t numbers = Field(base, own, "tag");
   if (!own || Number(base, numbers, "rfid") != serial || Number(base, numbers, "prodid") != Number(base, tag, "toy id")) {
-    if (serial != g_failed_toy || g_failed_times < 3) StartLoad(ctx, base, tag);
+    if (serial != p.failed_toy || p.failed_times < 3) StartLoad(ctx, base, p, tag);
     return;
   }
   if (Target(base, own, "tag data") == tag) return;
   // The same figure again, and "Save - Attempt Reconnect Tag" has not linked it (or only the object he plays): its record is a new one,
   // read from the toy, and from here on that one counts.
-  const bool playing = PlaysOwn(base);
-  if (BelongsTo(ctx, base, own, tag) && (!playing || BelongsTo(ctx, base, Kept(base, kObjectSlot), tag))) {
+  const bool playing = PlaysOwn(base, p);
+  if (BelongsTo(ctx, base, own, tag) && (!playing || BelongsTo(ctx, base, Kept(base, p, kObjectSlot), tag))) {
     REXLOG_INFO("Extra players: player 3's figure is back on the portal, it is saved again");
   }
 }
 
 // His own figure is loaded and he still plays another, or he gave back the one he plays. A scene comes to its end first.
-bool ChangesFigure(uint8_t* base) {
+bool ChangesFigure(uint8_t* base, Extra& p) {
   const uint32_t cutscene = Find(base, g_cutscene);
-  return (g_copies_again || (Target(base, Kept(base, kFigureSlot), "object info") && !PlaysOwn(base))) &&
-         Number(base, Kept(base, kObjectSlot), "entered") == 1 && cutscene && !Word(base, cutscene + 0x20);
+  return (p.copies_again || (Target(base, Kept(base, p, kFigureSlot), "object info") && !PlaysOwn(base, p))) &&
+         Number(base, Kept(base, p, kObjectSlot), "entered") == 1 && cutscene && !Word(base, cutscene + 0x20);
 }
 
 // A defeated Skylander has 0 health in "tag stored data", which the next one with these numbers starts from ("Activate/Deactivate
 // Minion" ops 349 to 357). The game wants another figure then; player 3 comes in again with his, so it gets its full health back.
-void Heal(uint8_t* base) {
-  const uint32_t stored = PortalList(base, "tag stored data"), tag = Target(base, Kept(base, kFigureSlot), "tag data");
+void Heal(uint8_t* base, Extra& p) {
+  const uint32_t stored = PortalList(base, "tag stored data"), tag = Target(base, Kept(base, p, kFigureSlot), "tag data");
   for (uint32_t i = 0; tag && i < Count(base, stored); ++i) {
     const uint32_t data = Item(base, stored, i);
     if (Number(base, data, "rfid") != Number(base, tag, "toy serial") || Number(base, data, "prodid") != Number(base, tag, "toy id")) {
@@ -1131,29 +1178,28 @@ void Heal(uint8_t* base) {
 // which is the new character's now: a counted release would change a word of it. So the pointer is dropped without one. While his character is
 // still there (its "spawned object", what copies are made from) the count is real, and he is let go of the normal way, half a second later:
 // then nothing is being taken away any more. In a loop the slot and "minion" are the same actor otherwise, no script runs in between.
-void ForgetLostActor(PPCContext& ctx, uint8_t* base) {
-  static uint32_t lost_at = 0;
-  if (!Kept(base, kActorSlot) || Target(base, Item(base, g_players, 2), "minion")) {
-    lost_at = 0;
+void ForgetLostActor(PPCContext& ctx, uint8_t* base, Extra& p) {
+  if (!Kept(base, p, kActorSlot) || Target(base, Item(base, g_players, p.index), "minion")) {
+    p.lost_at = 0;
     return;
   }
-  if (!Target(base, Target(base, Kept(base, kObjectSlot), "object info"), "spawned object")) {
-    REXLOG_INFO("Extra players: player 3's actor {:08X} is gone with its character", Kept(base, kActorSlot));
-    SetWord(base, g_scratch + kActorSlot, 0);
-  } else if (!lost_at) {
-    lost_at = g_loops;
-  } else if (g_loops - lost_at > 60) {
-    REXLOG_INFO("Extra players: player 3's actor {:08X} is gone, its character is there", Kept(base, kActorSlot));
-    Keep(ctx, base, kActorSlot, 0);
+  if (!Target(base, Target(base, Kept(base, p, kObjectSlot), "object info"), "spawned object")) {
+    REXLOG_INFO("Extra players: player {}'s actor {:08X} is gone with its character", p.Player(), Kept(base, p, kActorSlot));
+    SetWord(base, g_scratch + p.slots + kActorSlot, 0);
+  } else if (!p.lost_at) {
+    p.lost_at = g_loops;
+  } else if (g_loops - p.lost_at > 60) {
+    REXLOG_INFO("Extra players: player {}'s actor {:08X} is gone, its character is there", p.Player(), Kept(base, p, kActorSlot));
+    Keep(ctx, base, p, kActorSlot, 0);
   }
 }
 
 // Whether he plays a copy of a figure that player 1 no longer plays, `first` being player 1's loaded object, on the field: then he comes in
 // again at once, without a button. After the change his object's "object info" is empty, or the old figure's if that is still loaded.
 // Not in a scene, and not while he falls: a defeat has its own way back (13.).
-bool CopyIsOld(uint8_t* base, uint32_t first, uint32_t third) {
-  const uint32_t object = Kept(base, kObjectSlot), health = Target(base, third, "hp"), cutscene = Find(base, g_cutscene);
-  if (!g_plays_copy || !g_third_controller || !object || Target(base, third, "loaded data") != object) return false;
+bool CopyIsOld(uint8_t* base, Extra& p, uint32_t first, uint32_t third) {
+  const uint32_t object = Kept(base, p, kObjectSlot), health = Target(base, third, "hp"), cutscene = Find(base, g_cutscene);
+  if (!p.plays_copy || !p.controller || !object || Target(base, third, "loaded data") != object) return false;
   if (Target(base, object, "object info") == Target(base, first, "object info") || Number(base, object, "entered") != 1) return false;
   const bool falls = Target(base, third, "minion") && Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) <= 0;
   return !falls && Number(base, third, "respawning") != 1 && cutscene && !Word(base, cutscene + 0x20);
@@ -1162,16 +1208,16 @@ bool CopyIsOld(uint8_t* base, uint32_t first, uint32_t third) {
 // His camera target when his Skylander went without "Activate/Deactivate Minion", whose op 74 takes it out of "cam target defs". The next
 // Skylander gets a new target ("Camera - Generate Player Cam Target" op 5 removes the old actor), and the old entry would stay behind
 // with nobody in it. The cameras' own lists follow by themselves: "Update Cam Targets" (45 to 62) runs when the new one is added.
-void DropCameraTarget(PPCContext& ctx, uint8_t* base) {
+void DropCameraTarget(PPCContext& ctx, uint8_t* base, Extra& p) {
   const uint32_t defs = SetList(base, Field(base, CameraControl(base), "cam target defs"));
-  const uint32_t target = Target(base, Field(base, Item(base, g_players, 2), "cam control data"), "cam target");
+  const uint32_t target = Target(base, Field(base, Item(base, g_players, p.index), "cam control data"), "cam target");
   for (uint32_t i = target ? Count(base, defs) : 0; i-- > 0;) {
     if (Target(base, Item(base, defs, i), "target") == target) Call(sub_822593D0, ctx, base, defs, i);
   }
 }
 
-// 10. Whether player 3 has to come in again. Asked while player 1 is on the field, so his place is worth something.
-bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
+// 10. Whether an extra player has to come in again. Asked while player 1 is on the field, so his place is worth something.
+bool ComesAgain(uint8_t* base, Extra& p, uint32_t first, uint32_t third) {
   // The leash warps player 2 at "tether horiz dist warp" and "warp vert dist ground". Players 1 and 2 cannot walk away from
   // each other further than "tether horiz dist"; from player 3 they can, so he is fetched from there on, only later.
   const Leash& leash = TheLeash(base);
@@ -1181,18 +1227,17 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   constexpr uint32_t kFar = 240, kOut = 600, kGone = 1200, kFallen = 360, kTries = 3;
   // The global "Cutscene State" is above 0 while a scene runs. The game's leash does nothing in a scene either (its ops 10 to
   // 47): scenes move the players about.
-  static uint32_t fine = 0, tries = 0;
-  const uint32_t object = Kept(base, kObjectSlot);
-  if (!g_third_controller || !object || Target(base, third, "loaded data") != object) {
-    fine = g_loops;
-    tries = 0;
+  const uint32_t object = Kept(base, p, kObjectSlot);
+  if (!p.controller || !object || Target(base, third, "loaded data") != object) {
+    p.fine = g_loops;
+    p.tries = 0;
     return false;
   }
   // 13. Not while player 1 is down as well: his figure is to be changed then, and with it what the copy is made from.
   const uint32_t health = Target(base, first, "hp");
   const bool fallen = Number(base, third, "respawning") == 1;
   if (fallen && (!Is(base, health, kNumber) || int32_t(Word(base, health + 0x20)) <= 0)) {
-    fine = g_loops;
+    p.fine = g_loops;
     return false;
   }
   float along = 0.0f, up = 0.0f;
@@ -1202,34 +1247,34 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   if (!gone && to && from) Apart(base, to, from, along, up);
   const bool far = leash.on && (along >= leash.warp || up >= leash.up);
   if (!gone && !far && !(leash.on && along > leash.Out())) {
-    fine = g_loops;
-    tries = 0;
+    p.fine = g_loops;
+    p.tries = 0;
     return false;
   }
   const uint32_t cutscene = Find(base, g_cutscene);
   const uint32_t scene = cutscene ? Word(base, cutscene + 0x20) : 1;
-  static uint32_t told = 0;  // what was said last, as 1 for no number, else the scene's number + 2
-  if (const uint32_t say = cutscene ? scene + 2 : 1; say != told) {
-    told = say;
-    REXLOG_INFO("Extra players: player 3 is {:.1f} along and {:.1f} up from player 1, 'Cutscene State' at {:08X} is {}: {}", along,
-                up, cutscene, scene, scene ? "he is not fetched now" : "he is fetched soon");
+  // What was said last, as 1 for no number, else the scene's number + 2.
+  if (const uint32_t say = cutscene ? scene + 2 : 1; say != p.told) {
+    p.told = say;
+    REXLOG_INFO("Extra players: player {} is {:.1f} along and {:.1f} up from player 1, 'Cutscene State' at {:08X} is {}: {}", p.Player(),
+                along, up, cutscene, scene, scene ? "he is not fetched now" : "he is fetched soon");
   }
   if (scene) {
-    fine = g_loops;
+    p.fine = g_loops;
     return false;
   }
-  if (g_loops - fine < (fallen ? kFallen : gone ? kGone : far ? kFar : kOut) || tries > kTries) return false;
-  fine = g_loops;
-  if (++tries > kTries) {
-    REXLOG_WARN("Extra players: player 3 did not get back to the others in {} tries", kTries);
+  if (g_loops - p.fine < (fallen ? kFallen : gone ? kGone : far ? kFar : kOut) || p.tries > kTries) return false;
+  p.fine = g_loops;
+  if (++p.tries > kTries) {
+    REXLOG_WARN("Extra players: player {} did not get back to the others in {} tries", p.Player(), kTries);
     return false;
   }
   if (fallen) {
-    REXLOG_INFO("Extra players: player 3 was defeated, he comes in again");
+    REXLOG_INFO("Extra players: player {} was defeated, he comes in again", p.Player());
   } else if (gone) {
-    REXLOG_INFO("Extra players: player 3 plays but is not on the field, he comes in again");
+    REXLOG_INFO("Extra players: player {} plays but is not on the field, he comes in again", p.Player());
   } else {
-    REXLOG_INFO("Extra players: player 3 is left behind, {:.1f} along and {:.1f} up from player 1, he comes in again", along, up);
+    REXLOG_INFO("Extra players: player {} is left behind, {:.1f} along and {:.1f} up from player 1, he comes in again", p.Player(), along, up);
   }
   return true;
 }
@@ -1239,8 +1284,8 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
 // 163 adds the new one at the end). Run of 2026-12-25: left behind by a level, he came in at his old place, and only the second
 // time beside player 2. So player 1's actor changes places with his. Swapping two items
 // of the set leaves every reference counted right.
-void NotAroundHimself(uint8_t* base) {
-  const uint32_t list = SetList(base, Find(base, g_minions)), old = Kept(base, kActorSlot);
+void NotAroundHimself(uint8_t* base, Extra& p) {
+  const uint32_t list = SetList(base, Find(base, g_minions)), old = Kept(base, p, kActorSlot);
   const uint32_t count = Is(base, list, kList) ? Count(base, list) : 0;
   if (!old || count < 2 || count > 8 || Item(base, list, 0) != old) return;
   const uint32_t first = Target(base, Item(base, g_players, 0), "minion");
@@ -1251,64 +1296,38 @@ void NotAroundHimself(uint8_t* base) {
   const uint32_t items = Word(base, list + 0x14);
   SetWord(base, items, Word(base, items + 4 * with));
   SetWord(base, items + 4 * with, old);
-  REXLOG_INFO("Extra players: player 3's old actor was the first on the field, {:08X} is now", Word(base, items));
+  REXLOG_INFO("Extra players: player {}'s old actor was the first on the field, {:08X} is now", p.Player(), Word(base, items));
 }
 
-// Called when the portal's scripts look for loaded objects that changed ("In Game - Logic - 0 - Need to Enter Object": they
-// then run "Portal - Enter Object" for each with an object info and without "no entry", and clear "changed").
-void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
-  const uint32_t first = Item(base, g_players, 0), third = Item(base, g_players, 2);
-  if (!g_third_controller && !g_copy) return;
-  const uint32_t objects = ListAt(ctx, base, Word(base, op + 0x1C), Word(base, op + 0x28));
-  if (!ListOf(base, objects, "Portal Loaded Data")) return;
-  const uint32_t count = Count(base, objects);
-  if (g_copy && (count != 4 || Item(base, objects, 3) != g_copy)) g_copy = 0;  // another level's list
-  static uint32_t failed_at = 0;
-  if (failed_at && g_loops - failed_at < 1200) return;  // ten seconds, below
-  // He left before he came in. "Portal - Enter Object" (ops 67 to 74) gives an object whose owner does not play to player 2, whose gold
-  // and experience would go to player 3's figure from then on. So it goes out of the list before that script looks for objects that
-  // changed. Asked of the entry itself: "Unjoin" (op 49) clears "playing" between two of the players' loops. The object is not in the
-  // field (its "entered" is 0), and the list's own resize lets it go. kObjectSlot stays: "Exit Object" may still have to know him.
-  if (g_copy && Number(base, g_copy, "entered") != 1 && Number(base, third, "playing") != 1) {
-    SetNumber(base, g_copy, "changed", 0);
-    Call(sub_82259330, ctx, base, objects, 3);
-    REXLOG_INFO("Extra players: player 3 left before {:08X} has entered, it is taken back", g_copy);
-    g_copy = 0;
-    return;
-  }
-  if (g_copy) {
-    // On the field: out of the portal's list. Player 3's "loaded data" keeps the struct.
-    if (Number(base, g_copy, "entered") != 1 || Number(base, g_copy, "changed") != 0) return;
-    Call(sub_82259330, ctx, base, objects, 3);
-    REXLOG_INFO("Extra players: player 3's copy {:08X} has entered", g_copy);
-    g_copy = 0;
-    return;
-  }
-  if (count != 3) return;
+// Puts a loaded object for an extra player into the portal's list when he needs one: `objects` with the portal's own three. True when it
+// did, or could not.
+uint32_t g_offer_failed_at = 0;
+bool Offer(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t objects) {
+  if (!p.controller) return false;
+  const uint32_t first = Item(base, g_players, 0), entry = Item(base, g_players, p.index);
   // Usually he has a Skylander: then this is looked at twice a second only.
-  static uint32_t looked = 0;
-  const bool has = Target(base, third, "loaded data") || Target(base, third, "minion");
-  if (has && g_loops - looked < 60) return;
-  looked = g_loops;
+  const bool has = Target(base, entry, "loaded data") || Target(base, entry, "minion");
+  if (has && g_loops - p.looked < 60) return false;
+  p.looked = g_loops;
   uint32_t source = Target(base, first, "loaded data");
   if (!source || !Target(base, first, "minion") || !Target(base, source, "object info") ||
       Number(base, source, "entered") != 1 || Number(base, source, "changed") != 0) {
-    return;  // player 1 is not on the field
+    return false;  // player 1 is not on the field
   }
   // Joined and without a Skylander; or with one that has to be made again. Then the old object, let go by the entry's "loaded
   // data" when the new one enters and by kObjectSlot below, is gone with its last reference.
-  const bool changes = has && ChangesFigure(base), old = has && !changes && CopyIsOld(base, source, third);
-  if (has && !changes && !old && !ComesAgain(base, first, third)) return;
-  if (old) REXLOG_INFO("Extra players: player 1 plays another figure, player 3 comes in again as its copy");
+  const bool changes = has && ChangesFigure(base, p), old = has && !changes && CopyIsOld(base, p, source, entry);
+  if (has && !changes && !old && !ComesAgain(base, p, first, entry)) return false;
+  if (old) REXLOG_INFO("Extra players: player 1 plays another figure, player {} comes in again as its copy", p.Player());
   bool copies = true;
-  if (const uint32_t own = Kept(base, kFigureSlot); Target(base, own, "object info")) {
+  if (const uint32_t own = Kept(base, p, kFigureSlot); Target(base, own, "object info")) {
     source = own;
     copies = false;
-    if (changes) REXLOG_INFO("Extra players: player 3 changes to his own figure");
-    if (Number(base, third, "respawning") == 1) Heal(base);
+    if (changes) REXLOG_INFO("Extra players: player {} changes to his own figure", p.Player());
+    if (Number(base, entry, "respawning") == 1) Heal(base, p);
   }
-  NotAroundHimself(base);
-  if (!Target(base, third, "minion")) DropCameraTarget(ctx, base);
+  NotAroundHimself(base, p);
+  if (!Target(base, entry, "minion")) DropCameraTarget(ctx, base, p);
   const uint32_t copy = Grow(ctx, base, objects);
   // The object info has the actor to clone ("spawned object", not player 1's own actor) and the Skylander's data, the tag
   // data the figure's: both players play the same figure.
@@ -1322,32 +1341,68 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
     good = good && SetNumber(base, copy, name, Number(base, source, name));
   }
   // "owner" is the index into the players' list; "changed" last, it starts the entry.
-  good = good && SetNumber(base, copy, "owner", 2) && SetNumber(base, copy, "no entry", 0) &&
+  good = good && SetNumber(base, copy, "owner", int32_t(p.index)) && SetNumber(base, copy, "no entry", 0) &&
          SetNumber(base, copy, "entered", 0) && SetNumber(base, copy, "changed", 1);
   if (!good) {
-    // The players' list still has its three entries: g_players stays, or the scripts' "last" would mean player 3 until the next loop (2.).
+    // The players' list still has its entries: g_players stays, or the scripts' "last" would mean an extra player until the next loop (2.).
     if (Count(base, objects) > 3) Call(sub_82259330, ctx, base, objects, 3);
-    failed_at = g_loops;
+    g_offer_failed_at = g_loops;
     REXLOG_WARN("Extra players: the loaded object {:08X} could not be copied", source);
-    return;
+    return true;
   }
   g_copy = copy;
-  g_plays_copy = copies;
-  g_copies_again = false;
-  Keep(ctx, base, kObjectSlot, copy);
-  REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of {} loaded object {:08X}", copy,
-              source == Kept(base, kFigureSlot) ? "his own" : "player 1's", source);
+  g_copy_of = &p;
+  p.plays_copy = copies;
+  p.copies_again = false;
+  Keep(ctx, base, p, kObjectSlot, copy);
+  REXLOG_INFO("Extra players: player {} gets a copy {:08X} of {} loaded object {:08X}", p.Player(), copy,
+              source == Kept(base, p, kFigureSlot) ? "his own" : "player 1's", source);
+  return true;
+}
+
+// Called when the portal's scripts look for loaded objects that changed ("In Game - Logic - 0 - Need to Enter Object": they
+// then run "Portal - Enter Object" for each with an object info and without "no entry", and clear "changed").
+void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
+  if (!AnyPlays() && !g_copy) return;
+  const uint32_t objects = ListAt(ctx, base, Word(base, op + 0x1C), Word(base, op + 0x28));
+  if (!ListOf(base, objects, "Portal Loaded Data")) return;
+  const uint32_t count = Count(base, objects);
+  if (g_copy && (count != 4 || Item(base, objects, 3) != g_copy)) g_copy = 0;  // another level's list
+  if (g_offer_failed_at && g_loops - g_offer_failed_at < 1200) return;  // ten seconds
+  // He left before he came in. "Portal - Enter Object" (ops 67 to 74) gives an object whose owner does not play to player 2, whose gold
+  // and experience would go to that figure from then on. So it goes out of the list before that script looks for objects that
+  // changed. Asked of the entry itself: "Unjoin" (op 49) clears "playing" between two of the players' loops. The object is not in the
+  // field (its "entered" is 0), and the list's own resize lets it go. kObjectSlot stays: "Exit Object" may still have to know him.
+  if (g_copy && Number(base, g_copy, "entered") != 1 && Number(base, Item(base, g_players, g_copy_of->index), "playing") != 1) {
+    SetNumber(base, g_copy, "changed", 0);
+    Call(sub_82259330, ctx, base, objects, 3);
+    REXLOG_INFO("Extra players: player {} left before {:08X} has entered, it is taken back", g_copy_of->Player(), g_copy);
+    g_copy = 0;
+    return;
+  }
+  if (g_copy) {
+    // On the field: out of the portal's list. The entry's "loaded data" keeps the struct.
+    if (Number(base, g_copy, "entered") != 1 || Number(base, g_copy, "changed") != 0) return;
+    Call(sub_82259330, ctx, base, objects, 3);
+    REXLOG_INFO("Extra players: player {}'s copy {:08X} has entered", g_copy_of->Player(), g_copy);
+    g_copy = 0;
+    return;
+  }
+  if (count != 3) return;
+  for (Extra& p : g_extras) {
+    if (Offer(ctx, base, p, objects)) return;  // one at a time
+  }
 }
 
 // ---- 12. One figure, two players ----------------------------------------------------------------------------------------
 
 // Before each turn of the players' loop. The record's "hp" is what "minion description.hp" points to, for both the same number;
 // both numbers are of one type (checked), so the word is copied as it is.
-void KeepRecord(uint8_t* base) {
+void KeepRecord(uint8_t* base, Extra& p) {
   constexpr uint32_t kNumberType = 0x1C;
   constexpr int32_t kNoFigure = 0x7FFFFFFF;  // a toy's serial number is compared with it, nothing is looked up by it
-  const uint32_t object = Kept(base, kObjectSlot);
-  if (!g_third_controller || !object) return;  // not only while he has an actor: a defeat stores its zero as that one goes
+  const uint32_t object = Kept(base, p, kObjectSlot);
+  if (!p.controller || !object) return;  // not only while he has an actor: a defeat stores its zero as that one goes
   const uint32_t first = Item(base, g_players, 0);
   const uint32_t live = Target(base, first, "hp"), stored = Target(base, Target(base, first, "minion description"), "hp");
   if (Target(base, first, "minion") && live != stored && Is(base, live, kNumber) && Is(base, stored, kNumber) &&
@@ -1362,62 +1417,60 @@ void KeepRecord(uint8_t* base) {
 
 // ---- 14. and 15. The camera and his leash -----------------------------------------------------------------------------------
 
-// Player 3's camera target: an actor of its own ("Camera - Generate Player Cam Target") that follows "target loc".
-uint32_t ThirdCamera(uint8_t* base) { return Field(base, Item(base, g_players, 2), "cam control data"); }
+// An extra player's camera target: an actor of its own ("Camera - Generate Player Cam Target") that follows "target loc".
+uint32_t CameraOf(uint8_t* base, Extra& p) { return Field(base, Item(base, g_players, p.index), "cam control data"); }
 
 // Before each turn of the players' loop, which moves every player's camera target a part of the way to its "target loc"
 // ("Camera - Update Player Cam Target"): so it glides over to player 1 while player 3 is out of the picture, and back.
-void AimCamera(PPCContext& ctx, uint8_t* base) {
-  static bool away = false;
-  const uint32_t third = Item(base, g_players, 2), camera = ThirdCamera(base);
+void AimCamera(PPCContext& ctx, uint8_t* base, Extra& p) {
+  const uint32_t third = Item(base, g_players, p.index), camera = CameraOf(base, p);
   const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
   const uint32_t follows = Target(base, camera, "target loc");
   // His Skylander went with its character: the picture stays with player 1 until he is back, not at the place where he stood.
   const uint32_t aim = Field(base, camera, "target loc");
-  if (g_third_controller && !own && !follows && other && aim && Target(base, camera, "cam target")) {
+  if (p.controller && !own && !follows && other && aim && Target(base, camera, "cam target")) {
     Call(sub_82187250, ctx, base, aim + 0x1C, other);
   }
-  if (!g_third_controller || !own || !other || !follows) return;
+  if (!p.controller || !own || !other || !follows) return;
   // A scene, an arena or another level: the leash's macro no longer runs, so it does not free him either.
-  if (g_third_held && g_loops - g_third_held > 120) {
-    g_third_held = 0;
+  if (p.held && g_loops - p.held > 120) {
+    p.held = 0;
     SetNumber(base, third, "immobilize", 0);
-    REXLOG_INFO("Extra players: player 3 is free again, the leash is off");
+    REXLOG_INFO("Extra players: player {} is free again, the leash is off", p.Player());
   }
   const Leash& leash = TheLeash(base);
   float along = 0, up = 0;
   Apart(base, own, other, along, up);
   const bool gone = Number(base, third, "respawning") == 1;
   // One metre between out and in, or a player at the edge would pull the picture back and forth.
-  const float limit = leash.Out() - (away ? 1.0f : 0.0f);
+  const float limit = leash.Out() - (p.camera_away ? 1.0f : 0.0f);
   const bool out = gone || (leash.on && (along > limit || up > leash.hold));
   const uint32_t to = out ? other : own;
-  if (out != away) REXLOG_INFO("Extra players: the camera {} player 3", out ? "lets go of" : "follows");
-  away = out;
+  if (out != p.camera_away) REXLOG_INFO("Extra players: the camera {} player {}", out ? "lets go of" : "follows", p.Player());
+  p.camera_away = out;
   if (follows != to) Call(sub_82187250, ctx, base, Field(base, camera, "target loc") + 0x1C, to);
 }
 
 // The leash's macro runs ten times a second, and past its own tests: no arena, not switched off, no scene.
-void HoldThird(uint8_t* base) {
-  const uint32_t third = Item(base, g_players, 2);
+void Hold(uint8_t* base, Extra& p) {
+  const uint32_t third = Item(base, g_players, p.index);
   const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
   const Leash& leash = TheLeash(base);
-  static bool told = false;
-  if (!told) {
-    told = true;
-    REXLOG_INFO("Extra players: the leash's script runs, player 3's actor {:08X}, player 1's {:08X}", own, other);
+  if (!p.held_told) {
+    p.held_told = true;
+    REXLOG_INFO("Extra players: the leash's script runs, player {}'s actor {:08X}, player 1's {:08X}", p.Player(), own, other);
   }
   if (!own || !other || !leash.on) return;
   float along = 0, up = 0;
   Apart(base, own, other, along, up);
-  const bool held = g_third_held != 0;
-  if (held) g_third_held = g_loops + 1;
+  const bool held = p.held != 0;
+  if (held) p.held = g_loops + 1;
   // Held at "tether horiz dist", free below "slide", as players 1 and 2. While he is held, the ground macro lets him walk only
   // where he gets nearer to player 1, and slide around him.
   if (held ? along >= leash.slide : along < leash.hold) return;
   SetNumber(base, third, "immobilize", held ? 0 : 1);
-  g_third_held = held ? 0 : g_loops + 1;
-  REXLOG_INFO("Extra players: player 3 is {} {:.1f} from player 1", held ? "free again" : "held", along);
+  p.held = held ? 0 : g_loops + 1;
+  REXLOG_INFO("Extra players: player {} is {} {:.1f} from player 1", p.Player(), held ? "free again" : "held", along);
 }
 
 // "Camera - Tether - Update" asks for "cam control.tether" (its op 56).
@@ -1429,24 +1482,24 @@ bool IsTether(uint8_t* base, uint32_t path) {
 
 // The new entry in "cam target defs" has player 2's number for a moment: "Camera - System - Update Cam Targets", the next one to
 // walk a list, would put player 2's target into it.
-void NumberCamera(uint8_t* base) {
+void NumberCamera(uint8_t* base, Extra& p) {
   const uint32_t defs = SetList(base, Field(base, CameraControl(base), "cam target defs"));
-  const uint32_t target = Target(base, ThirdCamera(base), "cam target");
+  const uint32_t target = Target(base, CameraOf(base, p), "cam target");
   for (uint32_t i = 0; target && i < Count(base, defs); ++i) {
     const uint32_t def = Item(base, defs, i);
     if (Target(base, def, "target") != target) continue;
     SetNumber(base, def, "player number", 0);
-    g_third_aims = Aim::kNone;
-    REXLOG_INFO("Extra players: the camera has {} targets, player 3's is one", Count(base, defs));
+    g_aims = Aim::kNone;
+    REXLOG_INFO("Extra players: the camera has {} targets, player {}'s is one", Count(base, defs), p.Player());
     return;
   }
 }
 
 // A camera is about to look for the middle of its targets ("Update Look At Position", op 9: "game cam info" is set).
-void WeighCamera(uint8_t* base, uint32_t info) {
+void WeighCamera(uint8_t* base, Extra& p, uint32_t info) {
   constexpr uint32_t kOne = 0x3F800000, kLess = 0x3F7FBE77;  // 1 and 0.999, as floats
   const uint32_t list = SetList(base, Field(base, info, "New Actor and Mass Set"));
-  const uint32_t target = Target(base, ThirdCamera(base), "cam target");
+  const uint32_t target = Target(base, CameraOf(base, p), "cam target");
   const uint32_t count = Count(base, list);
   if (!target || count < 2 || count > 32) return;
   for (uint32_t i = 0; i < count; ++i) {
@@ -1470,14 +1523,14 @@ void WeighCamera(uint8_t* base, uint32_t info) {
 // and so on: the join writes 6 (bottom left) into both, for player 2 then 8 (bottom right). 7 is the middle of that row. The
 // setters write these bits and nothing else, so this does what one more line in that script would do. Each join makes a new
 // container: looked at before each turn of the players' loop.
-void PlacePanel(uint8_t* base) {
+void PlacePanel(uint8_t* base, Extra& p) {
   constexpr uint32_t kSprite = 0x820E22E8, kProperties = 0xA8, kBoth = 0xFF00, kLeft = 0x6600, kMiddle = 0x7700;
-  const uint32_t container = Target(base, Item(base, g_players, 2), "hud main container");
+  const uint32_t container = Target(base, Item(base, g_players, p.index), "hud main container");
   if (!Is(base, container, kSprite)) return;
   const uint32_t properties = Word(base, container + kProperties);
   if ((properties & kBoth) != kLeft) return;
   SetWord(base, container + kProperties, (properties & ~kBoth) | kMiddle);
-  REXLOG_INFO("Extra players: player 3's panel {:08X} goes to the middle", container);
+  REXLOG_INFO("Extra players: player {}'s panel {:08X} goes to the middle", p.Player(), container);
 }
 
 // ---- 9. A place of his own ----------------------------------------------------------------------------------------------
@@ -1535,35 +1588,35 @@ REX_HOOK_RAW(sub_821E2530) {
     }
     __imp__sub_821E2530(ctx, base);
     // Eight turns still, from another one on: the angle goes past 360 degrees, nothing else in these loops uses the turn.
-    if (g_third_is_placed && g_players && Word(base, op + 0x24) == 8 && Word(base, op + 0x1C) == 0 && LooksAround(base, op)) {
-      g_third_is_placed = false;
+    if (g_placed && g_players && Word(base, op + 0x24) == 8 && Word(base, op + 0x1C) == 0 && LooksAround(base, op)) {
       const uint32_t turn = FreeTurn(base);
       SetWord(base, op + 0x1C, turn);
       SetWord(base, op + 0x24, turn + 8);
-      REXLOG_INFO("Extra players: player 3's place is looked for from {} degrees on", 45 * turn);
+      REXLOG_INFO("Extra players: player {}'s place is looked for from {} degrees on", g_placed->Player(), 45 * turn);
+      g_placed = nullptr;
     }
     return;
   }
   ++g_loops;
-  g_third_enters = g_third_exits = g_third_is_placed = false;
-  g_third_aims = Aim::kNone;
-  g_third_asked_at = 0;
-  g_third_shares = 0;
-  g_third_is_awarded = false;
-  g_his_reconnects = false;
+  g_enters = g_exits = g_asked = g_placed = g_shares = g_awarded = g_aims_for = g_reconnects = nullptr;
+  g_aims = Aim::kNone;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
   g_players = ThirdEntry(ctx, base, list) ? list : 0;
-  const uint32_t third = Item(base, g_players, 2);
-  g_third_controller = Number(base, third, "playing") == 1 ? Target(base, third, "controller") : 0;
-  if (g_third_controller) g_third_pad = g_third_controller;
+  for (Extra& p : g_extras) {
+    const uint32_t entry = Item(base, g_players, p.index);
+    p.controller = Number(base, entry, "playing") == 1 ? Target(base, entry, "controller") : 0;
+    if (p.controller) p.pad = p.controller;
+  }
   static bool told = false;
   if (g_players) {
-    ForgetLostActor(ctx, base);
-    KeepRecord(base);
-    OwnFigure(ctx, base);
-    PlacePanel(base);
-    AimCamera(ctx, base);
+    for (Extra& p : g_extras) {
+      ForgetLostActor(ctx, base, p);
+      KeepRecord(base, p);
+    }
+    OwnFigure(ctx, base, g_third);
+    PlacePanel(base, g_third);
+    for (Extra& p : g_extras) AimCamera(ctx, base, p);
     LogPlayers(base);
   } else if (!told && !ListOf(base, list, "Player Joined Data")) {
     told = true;  // without this line a run could not tell "no list" from "nobody joined"
@@ -1632,18 +1685,18 @@ bool AllThree(uint8_t* base, uint32_t list) {
 
 REX_HOOK_RAW(sub_821D4938) {
   const uint32_t list = ctx.r3.u32;
-  if (!On() || !g_players || g_last_is_third || !AllThree(base, list)) return __imp__sub_821D4938(ctx, base);
+  if (!On() || !g_players || !AllThree(base, list)) return __imp__sub_821D4938(ctx, base);
+  const Extra* last = g_last;
   // 19. In that macro, and in the one it calls: a macro's parameters are worked out when it runs already.
-  if (g_third_shares) {
+  if (!last && g_shares) {
     const uint32_t running = Word(base, kRunningMacro);
-    if (running == g_third_shares || (Object(running) && Word(base, running + kMacroBefore) == g_third_shares)) {
-      return __imp__sub_821D4938(ctx, base);
-    }
+    if (running == g_shares_in || (Object(running) && Word(base, running + kMacroBefore) == g_shares_in)) last = g_shares;
   }
   // The function reads items[count - 1] and asks that entry for itself; nothing in between looks at the list.
-  SetWord(base, list + 8, 2);
+  const uint32_t count = Count(base, list);
+  SetWord(base, list + 8, last ? last->index + 1 : 2);
   __imp__sub_821D4938(ctx, base);
-  SetWord(base, list + 8, 3);
+  SetWord(base, list + 8, count);
 }
 
 namespace {
@@ -1654,10 +1707,10 @@ bool IsSecondController(uint8_t* base, uint32_t path) {
   return accessor && Word(base, accessor + 0x14) == kSecondControllerGetter;
 }
 
-// An op's execute, with player 3's controller as the second one while it runs. False when his has no index of the game's four:
+// An op's execute, with an extra player's controller as the second one while it runs. False when his has no index of the game's four:
 // then it ran as it is.
-bool WithThirdController(GuestFunction function, PPCContext& ctx, uint8_t* base) {
-  const uint32_t index = Object(g_third_controller) ? Word(base, g_third_controller + kControllerIndex) : 4;
+bool WithController(GuestFunction function, PPCContext& ctx, uint8_t* base, Extra& p) {
+  const uint32_t index = Object(p.controller) ? Word(base, p.controller + kControllerIndex) : 4;
   if (index > 3) {
     function(ctx, base);
     return false;
@@ -1669,12 +1722,12 @@ bool WithThirdController(GuestFunction function, PPCContext& ctx, uint8_t* base)
   return true;
 }
 
-// An op, with player 3's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
+// An op, with an extra player's actor behind "Minion - Player 2" while it runs. The getter (sub_821D6FC8) takes the pointer at
 // +0x1C and goes on in that object, and the op holds a reference of its own to it: a pointer swapped and put back stays
 // counted right. The place an actor reference keeps next to its pointer is copied from the actor (setter sub_821D73B0).
-void WithThirdActor(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t reference) {
+void WithActor(GuestFunction function, PPCContext& ctx, uint8_t* base, Extra& p, uint32_t reference) {
   const uint32_t second = Word(base, reference + 0x1C);
-  SetWord(base, reference + 0x1C, Kept(base, kActorSlot));
+  SetWord(base, reference + 0x1C, Kept(base, p, kActorSlot));
   function(ctx, base);
   SetWord(base, reference + 0x1C, second);
 }
@@ -1685,54 +1738,63 @@ void WithThirdActor(GuestFunction function, PPCContext& ctx, uint8_t* base, uint
 // the last entry. So the answer to that check says whose Skylander is made or removed. It holds for the rest of the
 // macro (no script runs in between) and ends with the players' next loop.
 REX_HOOK_RAW(sub_821D7948) {
-  if (!On() || !g_third_controller) return __imp__sub_821D7948(ctx, base);
+  if (!On() || !AnyPlays()) return __imp__sub_821D7948(ctx, base);
   const uint32_t op = ctx.r3.u32, left = Word(base, op + 0x1C), right = Word(base, op + 0x24);
-  if (IsTether(base, left)) HoldThird(base);
-  // 19. "Did player 2's actor collect it?" (op 6): yes for player 3's, and the last player it takes then is he (op 7).
+  if (IsTether(base, left)) {
+    for (Extra& p : g_extras) {
+      if (p.controller) Hold(base, p);
+    }
+  }
+  // 19. "Did player 2's actor collect it?" (op 6): yes for an extra player's, and the last player it takes then is he (op 7).
   if (const uint32_t second = PathIs(base, left, "minion") ? SecondActor(base, right) : 0;
-      second && Kept(base, kActorSlot) && RunningMacro(base) == Macro::kAwardsExperience && EarnsForHimself(base) &&
-      ObjectAt(ctx, base, left) == Kept(base, kActorSlot)) {
-    g_third_is_awarded = true;
-    return WithThirdActor(__imp__sub_821D7948, ctx, base, second);
+      second && RunningMacro(base) == Macro::kAwardsExperience) {
+    Extra* const p = ByKept(base, kActorSlot, ObjectAt(ctx, base, left));
+    if (p && EarnsForHimself(base, *p)) {
+      g_awarded = p;
+      return WithActor(__imp__sub_821D7948, ctx, base, *p, second);
+    }
   }
   // 14. The first "is it the second controller's?" has player 2's actor reference behind it, then its camera target (op 242).
-  if (const uint32_t next = op + kCheckSize; g_third_enters && Word(base, next) == kSetReference &&
+  if (const uint32_t next = op + kCheckSize; g_enters && Word(base, next) == kSetReference &&
                                              IsSecondController(base, right) && SecondActor(base, Word(base, next + 0x1C))) {
     const uint32_t position = Word(base, kScriptPosition);
     const uint32_t control = CameraControl(base), defs = Field(base, control, "cam target defs");
     const bool can = SetList(base, defs) != 0;
     if (can) {
-      WithThirdController(__imp__sub_821D7948, ctx, base);
+      WithController(__imp__sub_821D7948, ctx, base, *g_enters);
     } else {
       __imp__sub_821D7948(ctx, base);
     }
     const uint32_t after = Word(base, kScriptPosition);
     if (can && after == position) {
-      g_third_aims = Aim::kReference;
+      g_aims = Aim::kReference;
+      g_aims_for = g_enters;
     } else {
-      REXLOG_WARN("Extra players: player 3 did not get a camera target: {}, camera control {:08X}, its 'cam target defs' {:08X} "
-                  "with list {:08X}, script position {:08X} then {:08X}, compared {:08X} with player 3's controller {:08X}",
-                  can ? "the check failed" : "no list of targets", control, defs, Is(base, defs, kSet) ? Word(base, defs + kSetList) : 0,
-                  position, after, Word(base, kCheckedObject), g_third_controller);
+      REXLOG_WARN("Extra players: player {} did not get a camera target: {}, camera control {:08X}, its 'cam target defs' {:08X} "
+                  "with list {:08X}, script position {:08X} then {:08X}, compared {:08X} with his controller {:08X}",
+                  g_enters->Player(), can ? "the check failed" : "no list of targets", control, defs,
+                  Is(base, defs, kSet) ? Word(base, defs + kSetList) : 0, position, after, Word(base, kCheckedObject), g_enters->controller);
     }
     return;
   }
   // 11. "Else, is it the second controller's?", asked twice for the Skylander that is made; the one with a "find subset" behind
   // it gives out player 2's targeting set (op 414).
-  if (g_third_enters && Word(base, op + kCheckSize) == kFindSubset && IsSecondController(base, right)) {
+  if (g_enters && Word(base, op + kCheckSize) == kFindSubset && IsSecondController(base, right)) {
     const uint32_t position = Word(base, kScriptPosition);
-    WithThirdController(__imp__sub_821D7948, ctx, base);
-    REXLOG_INFO("Extra players: player 3's Skylander {} player 2's targets",
+    WithController(__imp__sub_821D7948, ctx, base, *g_enters);
+    REXLOG_INFO("Extra players: player {}'s Skylander {} player 2's targets", g_enters->Player(),
                 Word(base, kScriptPosition) == position ? "gets" : "did not get");
     return;
   }
   __imp__sub_821D7948(ctx, base);
-  if (PathIs(base, left, "player")) g_third_enters = Word(base, kCheckedObject) == g_third_controller;
-  // 8. "Is this actor player 1's?", either way round, asked for player 3's actor: the "else" behind it means player 2.
+  if (PathIs(base, left, "player")) g_enters = ByController(Word(base, kCheckedObject));
+  // 8. "Is this actor player 1's?", either way round, asked for an extra player's actor: the "else" behind it means player 2.
   if (PlayerActor(base, right, "Minion - Player 1")) {
-    g_third_asked_at = Kept(base, kActorSlot) && Word(base, kCheckedObject) == Kept(base, kActorSlot) ? op : 0;
+    g_asked = ByKept(base, kActorSlot, Word(base, kCheckedObject));
+    g_asked_at = op;
   } else if (PlayerActor(base, left, "Minion - Player 1")) {
-    g_third_asked_at = Kept(base, kActorSlot) && ObjectAt(ctx, base, right) == Kept(base, kActorSlot) ? op : 0;
+    g_asked = ByKept(base, kActorSlot, ObjectAt(ctx, base, right));
+    g_asked_at = op;
   }
 }
 
@@ -1756,27 +1818,35 @@ bool ExitFindsPlayer(uint8_t* base, uint32_t op) {
 }  // namespace
 
 REX_HOOK_RAW(sub_821D8408) {
-  if (!On() || !g_players || (!g_third_controller && !Kept(base, kObjectSlot))) return __imp__sub_821D8408(ctx, base);
+  if (!On() || !g_players || !Which([&](const Extra& p) { return p.controller || Kept(base, p, kObjectSlot); })) {
+    return __imp__sub_821D8408(ctx, base);
+  }
   const uint32_t op = ctx.r3.u32, target = Word(base, op + 0x1C), source = Word(base, op + 0x20);
 
   if (const uint32_t tags = FiguresCounted(ctx, base, source)) return WithoutHisFigure(__imp__sub_821D8408, ctx, base, tags);  // 18.
-  if (g_his_reconnects && PathIs(base, source, "connect tag")) Reconnected(base);
+  if (g_reconnects && PathIs(base, source, "connect tag")) Reconnected(base);
 
-  if (g_third_is_awarded && PathIs(base, target, "joined data")) {
-    g_third_is_awarded = false;
-    g_last_is_third = true;
+  if (g_awarded && PathIs(base, target, "joined data")) {
+    g_last = g_awarded;
     __imp__sub_821D8408(ctx, base);
-    g_last_is_third = false;
+    g_last = nullptr;
     static uint32_t told = 0;
-    if (told++ < 5) REXLOG_INFO("Extra players: experience for player 3's figure");
+    if (told++ < 5) REXLOG_INFO("Extra players: experience for player {}'s figure", g_awarded->Player());
+    g_awarded = nullptr;
     return;
   }
   // 19. The sharing macro takes the last player's sum (op 5) before it asks who has less.
   if (PathIs(base, target, "P2 XP Val") && RunningMacro(base) == Macro::kSharesExperience) {
-    const int32_t second = Number(base, Item(base, g_players, 1), "Co-Op XP this session");
-    const uint32_t third = Item(base, g_players, 2);
-    const bool his = EarnsForHimself(base) && Target(base, third, "minion") && Number(base, third, "Co-Op XP this session") < second;
-    g_third_shares = his ? Word(base, kRunningMacro) : 0;
+    int32_t least = Number(base, Item(base, g_players, 1), "Co-Op XP this session");
+    g_shares = nullptr;
+    g_shares_in = Word(base, kRunningMacro);
+    for (Extra& p : g_extras) {
+      const uint32_t entry = Item(base, g_players, p.index);
+      const int32_t his = Number(base, entry, "Co-Op XP this session");
+      if (!EarnsForHimself(base, p) || !Target(base, entry, "minion") || his >= least) continue;
+      least = his;
+      g_shares = &p;
+    }
   }
 
   // 9. Whose place is looked for next: "Portal - Exit Object", "Portal - Respawn Player" and "Game - Init Minions in Level"
@@ -1785,78 +1855,80 @@ REX_HOOK_RAW(sub_821D8408) {
   if (PathIs(base, target, "joined scr")) {
     const bool exits = ExitFindsPlayer(base, op);
     __imp__sub_821D8408(ctx, base);
-    const uint32_t third = Item(base, g_players, 2);
-    g_third_is_placed = third && ObjectAt(ctx, base, target) == third;
+    g_placed = ByEntry(base, ObjectAt(ctx, base, target));
     if (!exits) return;
-    g_third_exits = g_third_is_placed;
-    if (g_third_exits) {
-      if (!g_third_controller) g_third_controller = g_third_pad;  // for the check of "player" that follows, until the next loop
-      REXLOG_INFO("Extra players: player 3 leaves the field, actor {:08X}", Kept(base, kActorSlot));
+    g_exits = g_placed;
+    if (g_exits) {
+      if (!g_exits->controller) g_exits->controller = g_exits->pad;  // for the check of "player" that follows, until the next loop
+      REXLOG_INFO("Extra players: player {} leaves the field, actor {:08X}", g_exits->Player(), Kept(base, *g_exits, kActorSlot));
     }
     return;
   }
   if (PathIs(base, source, "input loaded data")) {
     __imp__sub_821D8408(ctx, base);
-    g_third_is_placed = Kept(base, kObjectSlot) && ObjectAt(ctx, base, source) == Kept(base, kObjectSlot);
+    g_placed = ByKept(base, kObjectSlot, ObjectAt(ctx, base, source));
     return;
   }
 
-  if (g_third_controller && PathIs(base, target, "game cam info")) {
+  if (AnyPlays() && PathIs(base, target, "game cam info")) {
     __imp__sub_821D8408(ctx, base);
-    WeighCamera(base, ObjectAt(ctx, base, target));
+    const uint32_t info = ObjectAt(ctx, base, target);
+    for (Extra& p : g_extras) WeighCamera(base, p, info);
     return;
   }
 
   // 8. The "else" right behind "is this actor player 1's?" (sub_821D7948 above; 0xB0 and 0x70 behind it in the two scripts)
   // takes the second controller. Scripts that ask the same for other reasons have no such op there.
-  if (g_third_asked_at && op - g_third_asked_at < 0x100 && IsSecondController(base, source)) {
-    g_third_asked_at = 0;
-    const bool done = WithThirdController(__imp__sub_821D8408, ctx, base);
-    REXLOG_INFO("Extra players: player 3's Skylander {} controller {:08X}", done ? "listens to" : "did not get",
-                g_third_controller);
+  if (g_asked && op - g_asked_at < 0x100 && IsSecondController(base, source)) {
+    const bool done = WithController(__imp__sub_821D8408, ctx, base, *g_asked);
+    REXLOG_INFO("Extra players: player {}'s Skylander {} controller {:08X}", g_asked->Player(), done ? "listens to" : "did not get",
+                g_asked->controller);
+    g_asked = nullptr;
     return;
   }
 
-  if (g_third_exits) {
+  if (g_exits) {
+    Extra& p = *g_exits;
     // Its ops 35 and 36: "Actor Scratch G1" gets the actor, "controller scr" the controller, which then goes into
     // "Activate/Deactivate Minion" as "player".
-    if (const uint32_t second = SecondActor(base, source)) return WithThirdActor(__imp__sub_821D8408, ctx, base, second);
+    if (const uint32_t second = SecondActor(base, source)) return WithActor(__imp__sub_821D8408, ctx, base, p, second);
     if (PathIs(base, target, "controller scr")) {
-      g_third_exits = false;
-      if (!IsSecondController(base, source) || !WithThirdController(__imp__sub_821D8408, ctx, base)) {
-        REXLOG_WARN("Extra players: player 3's controller {:08X} was not handed on", g_third_controller);
+      g_exits = nullptr;
+      if (!IsSecondController(base, source) || !WithController(__imp__sub_821D8408, ctx, base, p)) {
+        REXLOG_WARN("Extra players: player {}'s controller {:08X} was not handed on", p.Player(), p.controller);
       }
       return;
     }
   }
 
-  if (!g_third_enters) return __imp__sub_821D8408(ctx, base);
+  if (!g_enters) return __imp__sub_821D8408(ctx, base);
+  Extra& p = *g_enters;
 
-  // "Activate/Deactivate Minion" for player 3. Its ops 36 and 37: "actor scratch" gets the player's old actor, which it then
+  // "Activate/Deactivate Minion" for an extra player. Its ops 36 and 37: "actor scratch" gets the player's old actor, which it then
   // takes off the field, and the named reference is cleared.
   if (const uint32_t second = SecondActor(base, source); second && PathIs(base, target, "actor scratch")) {
-    return WithThirdActor(__imp__sub_821D8408, ctx, base, second);
+    return WithActor(__imp__sub_821D8408, ctx, base, p, second);
   }
   if (SecondActor(base, target)) {
-    if (g_third_aims == Aim::kReference) {  // op 243: the reference stays player 2's, player 3's actor is known since op 192
-      g_third_aims = Aim::kNumber;
+    if (g_aims == Aim::kReference) {  // op 243: the reference stays player 2's, this one's actor is known since op 192
+      g_aims = Aim::kNumber;
       return;
     }
-    Keep(ctx, base, kActorSlot, 0);
+    Keep(ctx, base, p, kActorSlot, 0);
     return;
   }
   // Its two ways to the entry: "joined scratch" is set to it, and "return joined data.<last>.minion" gets the new actor
-  // (ops 191 and 192). Players 1 and 2 have the same actor in the named references (ops 229 and 243), player 3 has it here.
+  // (ops 191 and 192). Players 1 and 2 have the same actor in the named references (ops 229 and 243), an extra player has it here.
   const uint32_t item = Item(base, target, 0);
   const bool returned = item && Named(base, item + 0x1C, "return joined data");
-  g_last_is_third = returned || (item && Named(base, item + 0x1C, "joined scratch"));
+  g_last = returned || (item && Named(base, item + 0x1C, "joined scratch")) ? &p : nullptr;
   __imp__sub_821D8408(ctx, base);
-  g_last_is_third = false;
+  g_last = nullptr;
   const uint32_t field = returned && Count(base, target) == 3 ? Item(base, target, 2) : 0;
   if (field && Named(base, field + 0x1C, "minion")) {
-    const uint32_t actor = Target(base, Item(base, g_players, 2), "minion");
-    Keep(ctx, base, kActorSlot, actor);
-    REXLOG_INFO("Extra players: player 3's Skylander is actor {:08X}", actor);
+    const uint32_t actor = Target(base, Item(base, g_players, p.index), "minion");
+    Keep(ctx, base, p, kActorSlot, actor);
+    REXLOG_INFO("Extra players: player {}'s Skylander is actor {:08X}", p.Player(), actor);
   }
 }
 
@@ -1868,20 +1940,20 @@ REX_HOOK_RAW(sub_821D8408) {
 // third item is there: the list's room is at +0xC, four in the snapshots and checked here. With less, or with the copy
 // still in the list, nothing is done.
 REX_HOOK_RAW(sub_821D5468) {
-  if (g_third_aims == Aim::kNumber) NumberCamera(base);
+  if (g_aims == Aim::kNumber) NumberCamera(base, *g_aims_for);
   if (const uint32_t tags = On() && g_players ? FiguresCounted(ctx, base, Word(base, ctx.r3.u32 + 0x20)) : 0) {
     return WithoutHisFigure(__imp__sub_821D5468, ctx, base, tags);  // 18.
   }
   const uint32_t path = On() && g_players ? Word(base, ctx.r3.u32 + 0x20) : 0;
   // Accolades: the loop goes through players 1 and 2 only. It makes its copy of the list before the first turn, as above.
   if (path && RunningMacro(base) == Macro::kAccolades && PortalControlPathIs(base, path, "player joined data") &&
-      Count(base, g_players) == 3 && ListAt(ctx, base, path, 0) == g_players && !HasOwnAccolades(base)) {
+      Count(base, g_players) == 3 && ListAt(ctx, base, path, 0) == g_players && !HasOwnAccolades(base, g_third)) {
     SetWord(base, g_players + 8, 2);
     __imp__sub_821D5468(ctx, base);
     SetWord(base, g_players + 8, 3);
     return;
   }
-  const uint32_t object = path ? Kept(base, kObjectSlot) : 0;
+  const uint32_t object = path ? Kept(base, g_third, kObjectSlot) : 0;
   if (!object || !PortalControlPathIs(base, path, "loaded objects") || Number(base, object, "entered") != 1) {
     return __imp__sub_821D5468(ctx, base);
   }
@@ -1912,7 +1984,7 @@ REX_HOOK_RAW(sub_821E2720) {
     __imp__sub_821E2720(ctx, base);
     SetWord(base, objects + 8, 3);
     SetWord(base, items + 12, before);
-    g_his_reconnects = true;
+    g_reconnects = &g_third;
     return;
   }
   // The scripts change between character places 0 and 1: they do not see what is loaded into the others.
