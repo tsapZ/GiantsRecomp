@@ -1804,9 +1804,8 @@ void ColourRings(uint8_t* base) {
   for (const Extra& p : g_extras) {
     const uint32_t his = glow(p.index);
     if (!first || !his || Word(base, his) != Word(base, first)) continue;
-    const skylanders::portal::RingColour colour = skylanders::portal::PlayerRingColour(p.Player());
-    uint32_t value = 0;
-    for (const float part : {colour.r, colour.g, colour.b}) value = value << 8 | uint32_t(std::lround(part * 255.0f));
+    // Green and pink: Spyro's Adventure's light blue and yellow are close to this game's blue (player 2) and orange (player 1).
+    const uint32_t value = p.Player() == 3 ? 0x40FF59 : 0xFF40E6;
     const uint32_t old = Word(base, his + kColour);
     if (old >> 8 == value) continue;
     SetWord(base, his + kColour, value << 8 | (old & 0xFF));
