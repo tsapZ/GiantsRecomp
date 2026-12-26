@@ -1,4 +1,4 @@
-// A third player, third step (experimental, off by default: extra_players). Giants keeps its players in a script list, not
+// A third and a fourth player (experimental, off by default: extra_players, extra_players_four). Giants keeps its players in a script list, not
 // in tables two wide as Spyro's Adventure does, and most of its scripts walk that list. So the list gets a third entry and
 // the game's own scripts do the rest: a third pad's A joins, and the third Skylander is spawned by "Portal - Enter Object".
 //
@@ -83,6 +83,11 @@
 // 19. Experience. The balls go to the first or the last player, whoever has less this session, and "Award Experience" gives them
 //     to player 2's figure when that one's actor collected them, else to player 1's. With a figure of his own player 3 takes his
 //     turn as "the last", and what his actor collects goes to his figure. As a copy he earns for player 1's figure.
+// 20. Player 4 (extra_players_four). All of the above once more: what is remembered for player 3 stands in a struct (Extra), and there are
+//     two of it. A script that is about one of them tells which: by the controller it was handed, by the actor or by the loaded object.
+//     The players' list has room for four. The portal's has room for four too: its own three (two Skylanders and the item) and one
+//     place that players 3 and 4 use one after the other, only until they are on the field. So the item's place stays the item's. He
+//     plays a copy of player 1's Skylander, a figure of his own he does not get yet (18. is player 3's alone).
 //
 // All of it runs on the scripts' one thread, 17. when the game starts, before there are scripts. With the setting off every hook goes straight to the game's function.
 
@@ -110,6 +115,9 @@
 REXCVAR_DEFINE_BOOL(extra_players, false, "Gameplay",
                     "Experimental, not finished: with two players in, a third controller's A joins as player 3, with a copy "
                     "of player 1's Skylander until a third figure is on the portal");
+REXCVAR_DEFINE_BOOL(extra_players_four, false, "Gameplay",
+                    "Experimental, not finished, with extra_players: a fourth controller's A joins as player 4, with a copy of "
+                    "player 1's Skylander");
 
 // The value loop's execute (vtable 820E1538 slot 27): sets the turns (+0x24) from its expression and the turn (+0x1C) to 0.
 // The end of each turn, sub_821E25C0, counts +0x1C up and leaves the loop when it equals +0x24.
@@ -183,7 +191,13 @@ bool On() {
   return on;
 }
 
-uint32_t g_players = 0;           // the players' list with three entries, as seen by the last loop; 0 = none
+// How many entries the players' list gets. Read once as well.
+uint32_t Seats() {
+  static const uint32_t seats = REXCVAR_GET(extra_players_four) ? 4 : 3;
+  return seats;
+}
+
+uint32_t g_players = 0;           // the players' list with the extra entries, as seen by the last loop; 0 = none
 enum class Aim { kNone, kReference, kNumber };
 
 // An extra player: player 3 is the first, player 4 the second. Everything a hook remembers about one of them stands here, once for
@@ -218,8 +232,9 @@ struct Extra {
   int Player() const { return int(index) + 1; }
 };
 
-// Guest bytes: values to hand over, then the counted pointers of each extra player.
-constexpr uint32_t kValuesSize = 16, kSlotsSize = 32, kScratchSize = kValuesSize + 2 * kSlotsSize;
+// Guest bytes: values to hand over, the counted pointers of each extra player, then room for the items of a list (With).
+constexpr uint32_t kValuesSize = 16, kSlotsSize = 32, kLentAt = kValuesSize + 2 * kSlotsSize, kLent = 8;
+constexpr uint32_t kScratchSize = kLentAt + 4 * kLent;
 constexpr uint32_t kActorSlot = 0;    // "Minion - Player 3" or 4: the actor from its spawn until it is taken off the field
 constexpr uint32_t kObjectSlot = 4;   // the loaded object, also when "Unjoin" has cleared the entry's "loaded data"
 constexpr uint32_t kTagSlot = 8;      // the figure's "Portal - Tag Data"; counted, or a new figure's could lie at the same address
@@ -513,6 +528,33 @@ class Without {
   std::array<uint32_t, kMost> all_;
 };
 
+// While this stands, a list has some more items at its end. They lie in an array of our own, so it does not matter how much room the list
+// has. For one op that only reads the list and makes its own of it: "for each" (sub_821D5468, sub_821D3C78) and "find subset"
+// (sub_821E2720) both take the count at +8 and the items behind +0x14, each item with a reference of its own.
+class With {
+ public:
+  With(uint8_t* base, uint32_t list) : base_(base), list_(list), count_(Count(base, list)), items_(Word(base, list + 0x14)) {}
+  bool Add(uint32_t item) {
+    const uint32_t count = Count(base_, list_);
+    if (!Object(items_) || !Scratch(base_) || count >= kLent) return false;
+    for (uint32_t i = 0; i < count; ++i) SetWord(base_, g_scratch + kLentAt + 4 * i, Word(base_, Word(base_, list_ + 0x14) + 4 * i));
+    SetWord(base_, g_scratch + kLentAt + 4 * count, item);
+    SetWord(base_, list_ + 0x14, g_scratch + kLentAt);
+    SetWord(base_, list_ + 8, count + 1);
+    return true;
+  }
+  ~With() {
+    SetWord(base_, list_ + 0x14, items_);
+    SetWord(base_, list_ + 8, count_);
+  }
+  With(const With&) = delete;
+  With& operator=(const With&) = delete;
+
+ private:
+  uint8_t* base_;
+  uint32_t list_, count_, items_;
+};
+
 // A set's list, or 0.
 uint32_t SetList(uint8_t* base, uint32_t set) {
   const uint32_t list = Is(base, set, kSet) ? Word(base, set + kSetList) : 0;
@@ -648,25 +690,29 @@ bool PlayersLoop(uint8_t* base, uint32_t op, uint32_t& next) {
          PathIs(base, Word(base, next + 0x20), "player data");
 }
 
-// Whether the list has a third entry; gives it one when it is the game's list as it loads: two entries, players 0 and 1.
-// The new entry is what an absent player 2 is: not playing, no Skylander. Its controller is empty until he joins:
+// Whether the list has the extra players' entries; gives it these when it is the game's list as it loads: two entries, players 0 and 1.
+// A new entry is what an absent player 2 is: not playing, no Skylander. Its controller is empty until he joins:
 // "System - TRG - Specify Player Controller" hands him the pad that pressed, and does nothing more for a player number
-// that is neither 0 nor 1.
-bool ThirdEntry(PPCContext& ctx, uint8_t* base, uint32_t list) {
+// that is neither 0 nor 1. Two pads in one frame are two players: "Join/Unjoin Player" takes the first pad out of the free
+// ones at once (its op 10), before the next turn of the loop asks. The list has room for four.
+bool ExtraEntries(PPCContext& ctx, uint8_t* base, uint32_t list) {
   if (!ListOf(base, list, "Player Joined Data")) return false;
   const uint32_t count = Count(base, list);
-  if (count == 3) return Number(base, Item(base, list, 2), "player") == 2;
+  if (count == Seats()) return Number(base, Item(base, list, count - 1), "player") == int32_t(count - 1);
   if (count != 2 || list == g_refused_list) return false;
   if (Number(base, Item(base, list, 0), "player") != 0 || Number(base, Item(base, list, 1), "player") != 1) return false;
-  const uint32_t entry = Grow(ctx, base, list);
-  if (entry && SetNumber(base, entry, "player", 2) && SetNumber(base, entry, "playing", 0)) {
-    REXLOG_INFO("Extra players: the players' list {:08X} has a third entry, {:08X}", list, entry);
-    return true;
+  for (uint32_t i = 2; i < Seats(); ++i) {
+    const uint32_t entry = Grow(ctx, base, list);
+    if (entry && SetNumber(base, entry, "player", int32_t(i)) && SetNumber(base, entry, "playing", 0)) {
+      REXLOG_INFO("Extra players: the players' list {:08X} has an entry for player {}, {:08X}", list, i + 1, entry);
+      continue;
+    }
+    if (Count(base, list) > 2) Call(sub_82259330, ctx, base, list, 2);
+    g_refused_list = list;
+    REXLOG_WARN("Extra players: the players' list {:08X} did not take an entry for player {}", list, i + 1);
+    return false;
   }
-  if (Count(base, list) == 3) Call(sub_82259330, ctx, base, list, 2);
-  g_refused_list = list;
-  REXLOG_WARN("Extra players: the players' list {:08X} did not take a third entry", list);
-  return false;
+  return true;
 }
 
 // The controller an entry's Skylander listens to: minion local desc.Controller Tracker.info controller ref.
@@ -684,28 +730,28 @@ std::string EarnsFor(uint8_t* base, uint32_t entry) {
   return fmt::format("{}{}", Number(base, tag, "toy id"), on ? "" : " (off)");
 }
 
-// The list in the log: a line when who plays with what changes, and where all three are every two seconds.
+// The list in the log: a line when who plays with what changes, and where all are every two seconds.
 void LogPlayers(uint8_t* base) {
   using Clock = std::chrono::steady_clock;
   static std::string told;
   static Clock::time_point placed;
   std::string state, places;
-  bool all = true;
+  bool both = true, extra = false;  // players 1 and 2 are on the field, and one of the others
   float first[3] = {};
-  for (uint32_t i = 0; i < 3; ++i) {
+  for (uint32_t i = 0; i < Count(base, g_players); ++i) {
     const uint32_t entry = Item(base, g_players, i);
     const uint32_t actor = Target(base, entry, "minion");
     state += fmt::format("{}{}: playing {} controller {:08X} actor {:08X} listens to {:08X} loaded {:08X}", i ? "; " : "", i + 1,
                          Number(base, entry, "playing"), Target(base, entry, "controller"), actor, ListensTo(base, entry),
                          Target(base, entry, "loaded data"));
-    all = all && actor;
+    (i < 2 ? both : extra) = i < 2 ? both && actor : extra || actor;
     if (!actor) continue;
     // An actor's place is at +0x3C, y up (player_place_hook.cpp).
     float at[3];
     for (uint32_t k = 0; k < 3; ++k) at[k] = rex::memory::load_and_swap<float>(base + actor + 0x3C + 4 * k);
     places += fmt::format("{}{} at {:.2f} {:.2f} {:.2f}", i ? "; " : "", i + 1, at[0], at[1], at[2]);
     for (uint32_t k = 0; i == 0 && k < 3; ++k) first[k] = at[k];
-    if (i == 2 && all) {
+    if (i >= 2 && both) {
       places += fmt::format(", {:.1f} from player 1", std::hypot(at[0] - first[0], at[1] - first[1], at[2] - first[2]));
     }
   }
@@ -719,7 +765,7 @@ void LogPlayers(uint8_t* base) {
   if (const auto now = Clock::now(); AnyPlays() && now - fought >= std::chrono::milliseconds(500)) {
     fought = now;
     std::string fight;
-    for (uint32_t i = 0; i < 3; ++i) {
+    for (uint32_t i = 0; i < Count(base, g_players); ++i) {
       const uint32_t entry = Item(base, g_players, i), health = Target(base, entry, "hp");
       const uint32_t stats = Field(base, entry, "player stat tracking");
       fight += fmt::format("{}{}: health {} defeated {} beat {} xp {} loot {} for toy {}", i ? "; " : "", i + 1,
@@ -732,7 +778,7 @@ void LogPlayers(uint8_t* base) {
       REXLOG_INFO("Extra players: {}", fight);
     }
   }
-  if (const auto now = Clock::now(); all && now - placed >= std::chrono::seconds(2)) {
+  if (const auto now = Clock::now(); both && extra && now - placed >= std::chrono::seconds(2)) {
     placed = now;
     REXLOG_INFO("Extra players: {}", places);
   }
@@ -944,8 +990,8 @@ void WithoutHisFigure(GuestFunction function, PPCContext& ctx, uint8_t* base, ui
 // "Save - Attempt Reconnect Tag" runs for each figure whose first two blocks were just read ("Save - Manage Portal Tags" op 384). It looks
 // in "loaded objects" for the same toy (ops 5 and 6), hands what was earned and not yet saved over to the new record (ops 8 to 52: only
 // where the game allows a difference, below 500) and links the object to it (55 to 57). Player 3's object is not in that list, so for the
-// op that looks it is shown as a fourth, the way sub_821D5468 below does: the op makes a list of its own of what it finds, and the place
-// behind the third is there (checked). Only for the record that is his by ClaimFigure's rules, or player 1 would share his toy's record.
+// op that looks it is shown as one more (With). Only for the record that is his by ClaimFigure's rules, or player 1 would share his toy's
+// record. The fourth in the list can be player 4's copy on its way to the field.
 // Returns the list when that is to be done, and the object.
 uint32_t ReconnectsHis(PPCContext& ctx, uint8_t* base, uint32_t path, uint32_t& object) {
   if (Count(base, path) != 5 || Item(base, path, 2) || RunningMacro(base) != Macro::kReconnects) return 0;
@@ -962,7 +1008,7 @@ uint32_t ReconnectsHis(PPCContext& ctx, uint8_t* base, uint32_t path, uint32_t& 
   object = Kept(base, p, PlaysOwn(base, p) ? kObjectSlot : kFigureSlot);
   const uint32_t before = Target(base, object, "tag data");
   if (tag != Kept(base, p, kTagSlot) || before == tag || !SameToy(base, before, tag) || Contains(base, objects, object)) return 0;
-  return Count(base, objects) == 3 && Word(base, objects + 0xC) >= 4 && Object(Word(base, objects + 0x14)) ? objects : 0;
+  return Count(base, objects) == 3 || Count(base, objects) == 4 ? objects : 0;
 }
 // The macro's "set reference" to the new record. Another difference than the game allows sets "error state" 10 (op 54): players 1 and 2
 // then get the toy as it is, through the portal screen, and "Create Loaded Object" (op 13) sets it back to 0. Nobody does that for
@@ -1602,7 +1648,7 @@ REX_HOOK_RAW(sub_821E2530) {
   g_aims = Aim::kNone;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
-  g_players = ThirdEntry(ctx, base, list) ? list : 0;
+  g_players = ExtraEntries(ctx, base, list) ? list : 0;
   for (Extra& p : g_extras) {
     const uint32_t entry = Item(base, g_players, p.index);
     p.controller = Number(base, entry, "playing") == 1 ? Target(base, entry, "controller") : 0;
@@ -1623,7 +1669,7 @@ REX_HOOK_RAW(sub_821E2530) {
     REXLOG_WARN("Extra players: the players' loop {:08X} leads to {:08X}, which is not the players' list", op, list);
   }
   __imp__sub_821E2530(ctx, base);
-  if (g_players && Word(base, op + 0x24) == 2) SetWord(base, op + 0x24, 3);
+  if (g_players && Word(base, op + 0x24) == 2) SetWord(base, op + 0x24, Count(base, g_players));
 }
 
 // "players playing" is asked for exactly 2 by the scripts' tests for co-op: it stays the count of players 1 and 2. "Portal -
@@ -1633,7 +1679,7 @@ REX_HOOK_RAW(sub_821E2530) {
 namespace {
 
 bool CountedAlready(uint8_t* base, uint32_t op) {
-  if (!g_players || Count(base, g_players) != 3) return false;
+  if (Count(base, g_players) < 3) return false;
   const uint32_t path = Word(base, op + 0x1C);
   const uint32_t item = Count(base, path) == 1 ? Item(base, path, 0) : 0;
   if (!Is(base, item, kFindVariable) || !Named(base, item + 0x24, "players playing")) return false;
@@ -1667,14 +1713,15 @@ REX_HOOK_RAW(sub_821E1348) {
 
 namespace {
 
-// Whether a list holds just the three entries, in their order: the players' list itself, or a copy. Scripts work on copies
+// Whether a list holds just the players' entries, in their order: the players' list itself, or a copy. Scripts work on copies
 // as well: "Game - Get Player Joined Data (OLD)" adds the whole list to "return joined data" (its op 22), which "Activate/
 // Deactivate Minion" (ops 191 and 192) and the leash ("New Player Joined Data Set") then ask for the last one. Adding a list
 // to an empty one copies it in order (sub_821D3C78).
-bool AllThree(uint8_t* base, uint32_t list) {
-  if (Count(base, list) != 3) return false;
+bool AllPlayers(uint8_t* base, uint32_t list) {
+  const uint32_t count = Count(base, g_players);
+  if (count < 3 || Count(base, list) != count) return false;
   if (list == g_players) return true;
-  for (uint32_t i = 0; i < 3; ++i) {
+  for (uint32_t i = 0; i < count; ++i) {
     const uint32_t entry = Item(base, g_players, i);
     if (!entry || Item(base, list, i) != entry) return false;
   }
@@ -1685,7 +1732,7 @@ bool AllThree(uint8_t* base, uint32_t list) {
 
 REX_HOOK_RAW(sub_821D4938) {
   const uint32_t list = ctx.r3.u32;
-  if (!On() || !g_players || !AllThree(base, list)) return __imp__sub_821D4938(ctx, base);
+  if (!On() || !g_players || !AllPlayers(base, list)) return __imp__sub_821D4938(ctx, base);
   const Extra* last = g_last;
   // 19. In that macro, and in the one it calls: a macro's parameters are worked out when it runs already.
   if (!last && g_shares) {
@@ -1936,9 +1983,8 @@ REX_HOOK_RAW(sub_821D8408) {
 
 // Four scripts walk "portal control data.loaded objects": the clean-up at a level change and the switch to the title screen
 // (both let each object leave), "Init Minions in Level" (does something for items only) and the tuning macro (takes the first
-// that fits). The op copies the list while it runs, so the object has to be in it no longer than that. The place behind the
-// third item is there: the list's room is at +0xC, four in the snapshots and checked here. With less, or with the copy
-// still in the list, nothing is done.
+// that fits). The op copies the list while it runs, so the objects of players 3 and 4 have to be in it no longer than that. One that
+// is on its way to the field is in it anyway.
 REX_HOOK_RAW(sub_821D5468) {
   if (g_aims == Aim::kNumber) NumberCamera(base, *g_aims_for);
   if (const uint32_t tags = On() && g_players ? FiguresCounted(ctx, base, Word(base, ctx.r3.u32 + 0x20)) : 0) {
@@ -1953,20 +1999,20 @@ REX_HOOK_RAW(sub_821D5468) {
     SetWord(base, g_players + 8, 3);
     return;
   }
-  const uint32_t object = path ? Kept(base, g_third, kObjectSlot) : 0;
-  if (!object || !PortalControlPathIs(base, path, "loaded objects") || Number(base, object, "entered") != 1) {
+  if (!path || !PortalControlPathIs(base, path, "loaded objects") || !Which([&](const Extra& p) { return Kept(base, p, kObjectSlot) != 0; })) {
     return __imp__sub_821D5468(ctx, base);
   }
   const uint32_t objects = ListAt(ctx, base, path, 0);
-  const uint32_t items = ListOf(base, objects, "Portal Loaded Data") ? Word(base, objects + 0x14) : 0;
-  if (!Object(items) || Count(base, objects) != 3 || Word(base, objects + 0xC) < 4) return __imp__sub_821D5468(ctx, base);
-  const uint32_t before = Word(base, items + 12);
-  SetWord(base, items + 12, object);
-  SetWord(base, objects + 8, 4);
+  if (!ListOf(base, objects, "Portal Loaded Data") || Count(base, objects) < 3 || Count(base, objects) > 4) {
+    return __imp__sub_821D5468(ctx, base);
+  }
+  With all(base, objects);
+  for (const Extra& p : g_extras) {
+    const uint32_t object = Kept(base, p, kObjectSlot);
+    if (Number(base, object, "entered") != 1 || Contains(base, objects, object)) continue;
+    if (all.Add(object)) REXLOG_INFO("Extra players: player {}'s object {:08X} goes with the portal's three", p.Player(), object);
+  }
   __imp__sub_821D5468(ctx, base);
-  SetWord(base, objects + 8, 3);
-  SetWord(base, items + 12, before);
-  REXLOG_INFO("Extra players: player 3's object {:08X} goes with the portal's three", object);
 }
 
 // ---- 3. The portal sees two players -------------------------------------------------------------------------------------
@@ -1978,14 +2024,9 @@ REX_HOOK_RAW(sub_821E2720) {
   if (const uint32_t tags = FiguresCounted(ctx, base, path)) return WithoutHisFigure(__imp__sub_821E2720, ctx, base, tags);  // 18.
   uint32_t object = 0;
   if (const uint32_t objects = ReconnectsHis(ctx, base, path, object)) {  // 18.
-    const uint32_t items = Word(base, objects + 0x14), before = Word(base, items + 12);
-    SetWord(base, items + 12, object);
-    SetWord(base, objects + 8, 4);
-    __imp__sub_821E2720(ctx, base);
-    SetWord(base, objects + 8, 3);
-    SetWord(base, items + 12, before);
-    g_reconnects = &g_third;
-    return;
+    With his(base, objects);
+    if (his.Add(object)) g_reconnects = &g_third;
+    return __imp__sub_821E2720(ctx, base);
   }
   // The scripts change between character places 0 and 1: they do not see what is loaded into the others.
   if (const uint32_t streams = StartsAt(base, path, "Level Stream Tracking", "level streams loaded");
@@ -1997,13 +2038,13 @@ REX_HOOK_RAW(sub_821E2720) {
   }
   // One figure for each playing entry is what "Num Tags = Num Players", "Too Many Minions" and "P2 Need A Minion" ask for.
   // The subset is a list of its own, made while the op runs.
-  const uint32_t players = g_players;
-  if (!players || Count(base, players) != 3 || !PortalPathIs(base, path, "player joined data", "playing")) {
+  const uint32_t players = g_players, count = Count(base, players);
+  if (count < 3 || !PortalPathIs(base, path, "player joined data", "playing")) {
     return __imp__sub_821E2720(ctx, base);
   }
   SetWord(base, players + 8, 2);
   __imp__sub_821E2720(ctx, base);
-  SetWord(base, players + 8, 3);
+  SetWord(base, players + 8, count);
 }
 
 // ---- 17. Room for a figure of his own -----------------------------------------------------------------------------------
