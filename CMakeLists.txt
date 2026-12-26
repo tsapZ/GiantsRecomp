@@ -18,7 +18,7 @@ endif()
 # Vulkan next to D3D12 (the SDK leaves it off on Windows): gpu_backend = "vulkan" picks it; D3D12
 # stays the default (as in SwapForceRecomp, where both ran about equally fast).
 set(REXGLUE_USE_VULKAN ON CACHE BOOL "Enable Vulkan graphics backend")
-# The SDK's native Vulkan renderer (rexgpu-native.dll, from rexglue-sdk PR #4) next to the Xenos one, picked with
+# The SDK's native Vulkan renderer (rexgpu-native.dll, by mitch030504, SDK PR #4) next to the Xenos one, picked with
 # gpu_backend = "native" (F4 > Frame rate > Graphics interface). A normal variable, not the cache: the SDK's
 # option() keeps it (CMP0077), so an older build folder's cached OFF doesn't win.
 set(REXGLUE_BUILD_NATIVE_GPU ON)
@@ -78,6 +78,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/language_region_hook.cpp
     src/hooks/multiplier_cheats_hook.cpp
     src/hooks/scene_size_hook.cpp
+    src/hooks/seller_hook.cpp
     src/hooks/soul_gem_hook.cpp
     src/hooks/ultrawide_hook.cpp
     src/hooks/where_hook.cpp

@@ -39,6 +39,7 @@
 #include <rex/system/xmemory.h>
 
 #include "dev/where.h"
+#include "hooks/seller_hook.h"
 #include "portal_rex/soul_gems.h"
 
 namespace {
@@ -182,5 +183,7 @@ REX_HOOK_RAW(sub_821E93F8) {
       std::memcpy(told, place, sizeof(told));
     }
   }
+  // The shop character in the hub (seller_hook.cpp).
+  giantsrecomp::SellerFrame(ctx, base, level, idle);
   __imp__sub_821E93F8(ctx, base);
 }
