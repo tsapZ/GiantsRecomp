@@ -2,11 +2,11 @@
 // in tables two wide as Spyro's Adventure does, and most of its scripts walk that list. So the list gets a third entry and
 // the game's own scripts do the rest: a third pad's A joins, and the third Skylander is spawned by "Portal - Enter Object".
 //
-// What should work like that, and what does not yet: player 3 has an entry and a pad of his own, but no figure of his own.
-// The game keeps two characters loaded (the count at 0x820C4970), so he plays a copy of player 1's. He comes along into the
-// next level. Known gaps: his health panel lies over player 1's,
+// What should work like that, and what does not yet: player 3 has an entry and a pad of his own. He comes in with a copy of
+// player 1's Skylander and changes to his own once a third figure stands on the portal and is loaded (18.); it wears no hat.
+// He comes along into the next level. Known gaps:
 // nobody can leave while three play ("Portal - Update Portal UI" asks for exactly two), and player 1's figure must not be
-// swapped while he plays, not after its defeat either (his copy is made from what that figure loaded). First run 2026-12-24: he comes in
+// swapped while he plays its copy, not after its defeat either (it is made from what that figure loaded). First run 2026-12-24: he comes in
 // and stands in the world. 8. and 9. were wrong there; with them the hub was right on 2026-12-25, but he stayed behind in the
 // next two levels; 10. ran the same day.
 //
@@ -70,7 +70,12 @@
 //     Player" puts into the lower left corner, and for player 2 into the lower right. Player 3's goes to the middle between them.
 // 17. Room for a figure of his own. The game makes two places for characters when it starts. With the setting on it makes four,
 //     and one more for a hat.
-// 18. A figure of his own. Not there yet, only this:
+// 18. A figure of his own. While players 1 and 2 have theirs on the portal, the first Skylander there that belongs to nobody is
+//     player 3's. The five scripts that count figures against two players do not see it; the save script does, it reads and
+//     writes that toy as every other. It is loaded with the game's own queue: an entry in "load requests", which "Portal - Manage
+//     Load Queue" works off, into character place 3, or 2 when he plays the one in 3: so he can change the figure as
+//     well. The loaded character enters its own description into our loaded object, which then is what his copies are made
+//     from (4.) instead of player 1's. Taken off the portal he plays on, and what he earns is not saved: there is no toy to write.
 //     The portal's scripts go on using character places 0 and 1: where they pick one, the others are left out of the list.
 //
 // All of it runs on the scripts' one thread, 17. when the game starts, before there are scripts. With the setting off every hook goes straight to the game's function.
@@ -96,7 +101,7 @@
 
 REXCVAR_DEFINE_BOOL(extra_players, false, "Gameplay",
                     "Experimental, not finished: with two players in, a third controller's A joins as player 3, with a copy "
-                    "of player 1's Skylander");
+                    "of player 1's Skylander until a third figure is on the portal");
 
 // The value loop's execute (vtable 820E1538 slot 27): sets the turns (+0x24) from its expression and the turn (+0x1C) to 0.
 // The end of each turn, sub_821E25C0, counts +0x1C up and leaves the loop when it equals +0x24.
@@ -129,6 +134,10 @@ extern "C" void __imp__sub_8217D860(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_82276920(PPCContext& __restrict ctx, uint8_t* base);
 // The memory manager's pool for a number (manager, number, -1 = as things stand).
 extern "C" void sub_82266B18(PPCContext& __restrict ctx, uint8_t* base);
+// A list's own ways to change, all keep the references counted: take out one item (list, index), add an object that is not in it yet
+// (list, &object). "Change membership" (sub_821D5B00) ends in these two.
+extern "C" void sub_822593D0(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void sub_8225F5F0(PPCContext& __restrict ctx, uint8_t* base);
 // Assign to a counted pointer (&pointer, object): takes a reference to the new object, releases the old.
 extern "C" void sub_82187250(PPCContext& __restrict ctx, uint8_t* base);
 
@@ -140,6 +149,7 @@ constexpr uint32_t kStruct = 0x820E1038, kNumber = 0x820DF500, kReference = 0x82
 constexpr uint32_t kList = 0x820DF480;        // ScriptSetList
 constexpr uint32_t kSet = 0x820DF2A8, kSetList = 0x18;  // ScriptSet, a named set of the scripts, and where its list is
 constexpr uint32_t kSetReference = 0x820DF988;
+constexpr uint32_t kNamedMacro = 0x820DFE40;    // OpDefineMacroSpecialization: a macro as the scripts' sets hold it
 constexpr uint32_t kSetValue = 0x820E1178;      // its right side, an expression (kExpression) lying in the op, at +0x20
 constexpr uint32_t kFindVariable = 0x820DFB68;  // its name at +0x24
 constexpr uint32_t kFindSubset = 0x820E14C0;
@@ -178,9 +188,14 @@ uint32_t g_third_held = 0;        // since which loop his leash holds him, 0: it
 Aim g_third_aims = Aim::kNone;    // player 3's camera target is being added: what of player 2's there is still to be kept away
 uint32_t g_refused_list = 0;      // a list that would not grow, not tried again
 uint32_t g_copy = 0;              // player 3's loaded object while it is in the portal's list
-uint32_t g_scratch = 0;           // 32 guest bytes: values to hand over, then the two counted pointers below
+constexpr uint32_t kScratchSize = 48;
+uint32_t g_scratch = 0;           // guest bytes: values to hand over, then the counted pointers below
 constexpr uint32_t kActorSlot = 16;   // "Minion - Player 3": his actor from its spawn until it is taken off the field
 constexpr uint32_t kObjectSlot = 20;  // his loaded object, also when "Unjoin" has cleared the entry's "loaded data"
+constexpr uint32_t kTagSlot = 24;     // his figure's "Portal - Tag Data"; counted, or a new figure's could lie at the same address
+constexpr uint32_t kFigureSlot = 28;  // the loaded object of that figure, complete: his copies are made from it
+constexpr uint32_t kLoadingSlot = 32; // the same while it loads
+bool g_room = false;                  // the game has four places for characters
 uint32_t g_loops = 0;                 // the players' loops so far, two a frame: the measure of time that stands still with the scripts
 
 uint32_t Word(uint8_t* base, uint32_t address) { return rex::memory::load_and_swap<uint32_t>(base + address); }
@@ -281,9 +296,9 @@ uint32_t Call(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t r
 
 uint32_t Scratch(uint8_t* base) {
   if (!g_scratch) {
-    g_scratch = rex::system::kernel_state()->memory()->SystemHeapAlloc(32);
+    g_scratch = rex::system::kernel_state()->memory()->SystemHeapAlloc(kScratchSize);
     // The counted assign releases what was there before: the slots have to start empty.
-    for (uint32_t i = 0; g_scratch && i < 32; i += 4) SetWord(base, g_scratch + i, 0);
+    for (uint32_t i = 0; g_scratch && i < kScratchSize; i += 4) SetWord(base, g_scratch + i, 0);
   }
   return g_scratch;
 }
@@ -341,7 +356,7 @@ bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
 // the macro (sub_821C4738) puts that one back. A macro's name is at +8. So any op's hook can ask in which macro the op stands.
 constexpr uint32_t kRunningMacro = 0x826AE584;
 
-enum class Macro : uint8_t { kOther, kPicksPlace };
+enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures };
 struct MacroName {
   std::string_view name;
   Macro macro;
@@ -350,6 +365,14 @@ constexpr MacroName kMacros[] = {
     // Both take 1 minus the place of the first character that is loaded (ops 39 and 40; 6 to 19).
     {"Portal - Load Portal Object NEW", Macro::kPicksPlace},
     {"Portal - Load Replacement Character Stream", Macro::kPicksPlace},
+    // The first four open the portal screen when there are more Skylanders than playing or loaded ones, or keep it open; the last
+    // gives each figure that has no loaded object a free one, which would be the item's. Nothing else asks: "Tags need to be
+    // loaded" compares the same list with what stands on the portal and has to see all.
+    {"Portal Control - In Game - Logic - 0 - Condition - Extra Tags", Macro::kCountsFigures},
+    {"Portal Control - Portal - Logic - 70 - Condition - Too Many Minions", Macro::kCountsFigures},
+    {"Portal Control - Portal - Logic - 80 - Condition - Num Tags = Num Players", Macro::kCountsFigures},
+    {"Portal Control - Portal - Logic - 90 - Condition - Unassigned Tag", Macro::kCountsFigures},
+    {"Portal Control - Global - Action - Create Loaded Object", Macro::kCountsFigures},
 };
 
 // Asked for some of the ops only. Each macro's name is compared once: kept by the macro's address and its name's, as a level's macros
@@ -438,6 +461,12 @@ struct Global {
 Global g_camera_control{kReference, "camera control data"};
 Global g_minions{kSet, "Minions"};
 Global g_cutscene{kNumber, "Cutscene State"};
+// For 18., looked for the same way on 2026-12-26: once each in the five pictures.
+Global g_portal_control{kReference, "portal control data"};
+Global g_save_control{kStruct, "portal save control"};
+Global g_streams{kStruct, "Level Stream Tracking"};
+Global g_updates{kStruct, "System Update Controls"};
+Global g_load_queue{kNamedMacro, "Portal - Manage Load Queue"};
 
 bool IsGlobal(uint8_t* base, uint32_t at, const Global& global) {
   return Word(base, at) == global.vtable && giantsrecomp::script::NameIs(base, at + 8, global.name);
@@ -447,7 +476,8 @@ bool IsGlobal(uint8_t* base, uint32_t at, const Global& global) {
 void FindGlobals(uint8_t* base) {
   constexpr uint32_t kStart = 0xB6000000, kEnd = 0xBA000000, kStep = 0x10000;
   const auto begin = std::chrono::steady_clock::now();
-  Global* const globals[] = {&g_camera_control, &g_minions, &g_cutscene};
+  Global* const globals[] = {&g_camera_control, &g_minions, &g_cutscene, &g_portal_control,
+                             &g_save_control,   &g_streams, &g_updates,  &g_load_queue};
   for (Global* global : globals) global->at = 0;
   rex::memory::Memory* memory = rex::system::kernel_memory();
   for (uint32_t at = kStart; memory && at < kEnd;) {
@@ -459,7 +489,7 @@ void FindGlobals(uint8_t* base) {
       const bool readable = (info.state & rex::memory::kMemoryAllocationCommit) && (info.protect & rex::memory::kMemoryProtectRead);
       for (uint64_t a = at; readable && a + 0x24 <= end; a += 4) {
         const uint32_t word = Word(base, uint32_t(a));
-        if (word != kReference && word != kSet && word != kNumber) continue;
+        if (word != kReference && word != kSet && word != kNumber && word != kStruct && word != kNamedMacro) continue;
         for (Global* global : globals) {
           if (word == global->vtable && !global->at && IsGlobal(base, uint32_t(a), *global)) global->at = uint32_t(a);
         }
@@ -468,8 +498,9 @@ void FindGlobals(uint8_t* base) {
     at = uint32_t(std::max<uint64_t>(end, uint64_t(at) + 4));
   }
   const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
-  REXLOG_INFO("Extra players: 'camera control data' is at {:08X}, 'Minions' at {:08X}, 'Cutscene State' at {:08X}, found in {} ms",
-              g_camera_control.at, g_minions.at, g_cutscene.at, took);
+  std::string found;
+  for (const Global* global : globals) found += fmt::format("'{}' at {:08X}, ", global->name, global->at);
+  REXLOG_INFO("Extra players: {}found in {} ms", found, took);
 }
 
 uint32_t Find(uint8_t* base, Global& global) {
@@ -617,6 +648,249 @@ void LogPlayers(uint8_t* base) {
   }
 }
 
+// ---- 18. A figure of his own --------------------------------------------------------------------------------------------
+
+bool Contains(uint8_t* base, uint32_t list, uint32_t item) {
+  const uint32_t count = item ? Count(base, list) : 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (Item(base, list, i) == item) return true;
+  }
+  return false;
+}
+
+bool SetTarget(PPCContext& ctx, uint8_t* base, uint32_t structure, std::string_view name, uint32_t object) {
+  const uint32_t field = Field(base, structure, name);
+  if (!Is(base, field, kReference)) return false;
+  Call(sub_82187250, ctx, base, field + 0x1C, object);
+  return true;
+}
+
+// The list behind a field of the portal's struct ("portal control data"), or 0.
+uint32_t PortalList(uint8_t* base, std::string_view name) {
+  const uint32_t reference = Find(base, g_portal_control);
+  return SetList(base, reference ? Field(base, Word(base, reference + 0x1C), name) : 0);
+}
+
+// Whether player 3 is on the field, or was last, with the figure that is his own.
+bool PlaysOwn(uint8_t* base) {
+  const uint32_t info = Target(base, Kept(base, kFigureSlot), "object info");
+  return g_third_controller && info && Target(base, Kept(base, kObjectSlot), "object info") == info;
+}
+
+// Everything of a loaded figure that says which toy it is: experience, gold and the rest are read from and written to it. All of
+// it, or the figure is not used.
+bool BelongsTo(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t tag) {
+  const uint32_t info = Target(base, object, "object info");
+  return SetTarget(ctx, base, object, "tag data", tag) && SetTarget(ctx, base, info, "tag data", tag) &&
+         SetTarget(ctx, base, Target(base, info, "minion additional info"), "tag data", tag);
+}
+
+// Looks which figure is player 3's, `tags` being "portal save control.tag data", one record for each figure on the portal. Not
+// while player 1's or 2's is missing there: then the next one is theirs.
+void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
+  if (const uint32_t tag = Kept(base, kTagSlot)) {
+    if (Contains(base, tags, tag)) return;
+    REXLOG_INFO("Extra players: player 3's figure {} is off the portal; he plays on, and nothing is saved until it is back",
+                Number(base, tag, "toy id"));
+    Keep(ctx, base, kTagSlot, 0);
+  }
+  if (!g_third_controller || !g_players || !g_room) return;
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t entry = Item(base, g_players, i);
+    const uint32_t tag = Target(base, Target(base, entry, "loaded data"), "tag data");
+    if (Number(base, entry, "playing") != 1 || !Contains(base, tags, tag)) return;
+  }
+  const uint32_t objects = PortalList(base, "loaded objects");
+  for (uint32_t i = 0; objects && i < Count(base, tags); ++i) {
+    // "toy load hint" is the last that the save script sets from a figure's first block, "is item" just before.
+    const uint32_t tag = Item(base, tags, i);
+    if (Number(base, tag, "is item") != 0 || Number(base, tag, "toy serial") == 0 || !Target(base, tag, "toy load hint")) continue;
+    bool taken = false;
+    for (uint32_t k = 0; k < Count(base, objects); ++k) taken = taken || Target(base, Item(base, objects, k), "tag data") == tag;
+    if (taken) continue;
+    Keep(ctx, base, kTagSlot, tag);
+    REXLOG_INFO("Extra players: figure {} on the portal is player 3's", Number(base, tag, "toy id"));
+    return;
+  }
+}
+
+// The list of figures when a path leads to it from one of the scripts that count them and player 3's is in it, else 0.
+uint32_t FiguresCounted(PPCContext& ctx, uint8_t* base, uint32_t path) {
+  if (!g_third_controller && !Kept(base, kTagSlot)) return 0;
+  const uint32_t tags = StartsAt(base, path, "portal save control", "tag data");
+  if (!tags || RunningMacro(base) != Macro::kCountsFigures) return 0;
+  ClaimFigure(ctx, base, tags);
+  return Contains(base, tags, Kept(base, kTagSlot)) ? tags : 0;
+}
+
+// Runs an op with player 3's figure left out of that list.
+void WithoutHisFigure(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t tags) {
+  const uint32_t tag = Kept(base, kTagSlot);
+  const Without his(base, tags, [&](uint32_t item) { return item == tag; });
+  function(ctx, base);
+}
+
+uint32_t g_load_from = 0;     // the loop at which the load that runs was asked for
+int32_t g_failed_toy = 0;     // the serial number of a figure that could not be loaded, and how often: three times, then no more
+uint32_t g_failed_times = 0;
+
+// "Portal - Manage Load Queue" runs once a frame while it is in this set. The game puts it there with each request ("Portal - Load
+// Portal Object Stream" op 34) and takes it out with the last one, or at a level change: so it is put there again as long as we wait.
+bool RunLoadQueue(PPCContext& ctx, uint8_t* base) {
+  const uint32_t set = SetList(base, Field(base, Find(base, g_updates), "update macros")), macro = Find(base, g_load_queue);
+  if (!set || !macro || !Scratch(base)) return false;
+  SetWord(base, g_scratch, macro);
+  Call(sub_8225F5F0, ctx, base, set, g_scratch);
+  return true;
+}
+
+void GiveUpLoad(PPCContext& ctx, uint8_t* base, const char* why) {
+  const int32_t toy = Number(base, Field(base, Kept(base, kLoadingSlot), "tag"), "rfid");
+  g_failed_times = toy == g_failed_toy ? g_failed_times + 1 : 1;
+  g_failed_toy = toy;
+  Keep(ctx, base, kLoadingSlot, 0);
+  REXLOG_WARN("Extra players: player 3's figure is not loaded: {}. He keeps the Skylander he has", why);
+}
+
+// Asks for the figure's character as "Portal - Load Portal Object NEW" and "Portal - Load Portal Object Stream" do. Differences: the
+// place is ours, a legendary figure loads as the normal one of its kind, and no hat is loaded (both only change its looks).
+void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
+  const uint32_t live = Kept(base, kObjectSlot), streams = Find(base, g_streams);
+  const uint32_t objects = PortalList(base, "loaded objects"), requests = PortalList(base, "load requests");
+  const uint32_t loaded = SetList(base, Field(base, streams, "level streams loaded"));
+  const uint32_t queue = SetList(base, Field(base, streams, "level stream queue"));
+  const uint32_t cutscene = Find(base, g_cutscene);
+  if (!objects || !requests || !loaded || !queue || !cutscene) {
+    static bool told = false;
+    if (!told) {
+      REXLOG_WARN("Extra players: no figure can be loaded: loaded objects {:08X}, load requests {:08X}, streams {:08X}, queue {:08X}, "
+                  "'Cutscene State' {:08X}", objects, requests, loaded, queue, cutscene);
+    }
+    told = true;
+    return;
+  }
+  // Only while player 3 is on the field and nothing else loads or waits to.
+  if (g_copy || Number(base, live, "entered") != 1 || Count(base, objects) != 3 || Count(base, requests) || Count(base, queue) ||
+      Target(base, streams, "loading level stream") || Word(base, cutscene + 0x20)) {
+    return;
+  }
+  // The place he does not play from: loading takes away what is there. Place 2 is as good as 3, only its hat place is not free.
+  const int32_t place = Number(base, live, "load slot") == 3 ? 2 : 3;
+  if (Number(base, Kept(base, kFigureSlot), "load slot") == place) Keep(ctx, base, kFigureSlot, 0);
+  // "System - Level Stream - Mark Unloaded": the queue takes a character that is listed with this place as loaded already.
+  for (uint32_t i = Count(base, loaded); i-- > 0;) {
+    const uint32_t stream = Item(base, loaded, i);
+    if (Number(base, stream, "type") == 0 && Number(base, stream, "slot") == place) Call(sub_822593D0, ctx, base, loaded, i);
+  }
+  const uint32_t name = Target(base, Target(base, tag, "toy load hint"), "level");
+  // A loaded object as the portal's list makes them, but not left in it.
+  const uint32_t object = Grow(ctx, base, objects);
+  Keep(ctx, base, kLoadingSlot, object);
+  Call(sub_82259330, ctx, base, objects, 3);
+  const uint32_t numbers = Field(base, object, "tag");
+  const int32_t serial = Number(base, tag, "toy serial"), id = Number(base, tag, "toy id");
+  bool good = SetNumber(base, numbers, "rfid", serial) && SetNumber(base, numbers, "prodid", id) && name &&
+              SetTarget(ctx, base, object, "tag data", tag) && SetTarget(ctx, base, object, "object info", 0) &&
+              SetTarget(ctx, base, object, "load string base", name) && SetNumber(base, object, "owner", 2) &&
+              SetNumber(base, object, "load slot", place) && SetNumber(base, object, "load state", 1);
+  if (good) {
+    const uint32_t request = Grow(ctx, base, requests);
+    // "wait for level register": until the character's own script has found this object ("Portal - Register Object Stream Load").
+    good = SetTarget(ctx, base, request, "load string", name) && SetTarget(ctx, base, request, "loaded data", object) &&
+           SetNumber(base, request, "is outfit", 0) && SetNumber(base, request, "started load", 0) &&
+           SetNumber(base, request, "wait for level register", 1) && RunLoadQueue(ctx, base);
+    if (!good) Call(sub_82259330, ctx, base, requests, 0);
+  }
+  if (!good) return GiveUpLoad(ctx, base, "a field is not as expected");
+  g_load_from = g_loops;
+  REXLOG_INFO("Extra players: player 3's figure {} loads into character place {}", id, place);
+}
+
+void WatchLoad(PPCContext& ctx, uint8_t* base) {
+  constexpr uint32_t kTooLong = 7200;  // a minute at 60 frames
+  const uint32_t object = Kept(base, kLoadingSlot), requests = PortalList(base, "load requests"), streams = Find(base, g_streams);
+  if (!requests || !streams) return;
+  for (uint32_t i = 0; i < Count(base, requests); ++i) {
+    if (Target(base, Item(base, requests, i), "loaded data") != object) continue;
+    RunLoadQueue(ctx, base);
+    // Players 1 and 2 wait behind this request. Never taken out while its character still loads: that one enters itself into the
+    // object of the first request, whosever that is then.
+    if (g_loops - g_load_from > kTooLong && !Target(base, streams, "loading level stream") &&
+        !Count(base, SetList(base, Field(base, streams, "level stream queue")))) {
+      Call(sub_822593D0, ctx, base, requests, i);
+      GiveUpLoad(ctx, base, "its character did not come");
+    }
+    return;
+  }
+  // The queue is done with it. The rest as in "Portal Control - Magic Moment - 3 - Action - Display Minion On Portal" (ops 5, 6, 130).
+  const uint32_t tag = Target(base, object, "tag data"), info = Target(base, object, "object info");
+  if (!tag || !info || Number(base, info, "type") != 0 || !Target(base, info, "spawned object") || !BelongsTo(ctx, base, object, tag)) {
+    return GiveUpLoad(ctx, base, "its character has no description");
+  }
+  SetTarget(ctx, base, info, "load hint structure", Target(base, tag, "toy load hint"));
+  SetNumber(base, object, "load state", 3);
+  Keep(ctx, base, kFigureSlot, object);
+  Keep(ctx, base, kLoadingSlot, 0);
+  REXLOG_INFO("Extra players: player 3's figure {} is loaded, object {:08X}, info {:08X}, after {} loops; it wears no hat",
+              Number(base, tag, "toy id"), object, info, g_loops - g_load_from);
+}
+
+// Before each turn of the players' loop.
+void OwnFigure(PPCContext& ctx, uint8_t* base) {
+  static uint32_t played = 0;
+  if (g_third_controller) played = g_loops;
+  if (g_loops % 8 || !g_room) return;
+  if (Kept(base, kLoadingSlot)) return WatchLoad(ctx, base);
+  if (!g_third_controller) {
+    // He has left: the figure is one too many for the game again, as it is without him.
+    if (g_loops - played > 240 && (Kept(base, kTagSlot) || Kept(base, kFigureSlot))) {
+      Keep(ctx, base, kTagSlot, 0);
+      Keep(ctx, base, kFigureSlot, 0);
+      REXLOG_INFO("Extra players: player 3 has left, his figure is nobody's");
+    }
+    return;
+  }
+  const uint32_t tags = SetList(base, Field(base, Find(base, g_save_control), "tag data"));
+  if (!tags) return;
+  ClaimFigure(ctx, base, tags);
+  const uint32_t tag = Kept(base, kTagSlot), own = Kept(base, kFigureSlot);
+  if (!tag || Number(base, tag, "initial load complete") != 1) return;
+  const int32_t serial = Number(base, tag, "toy serial");
+  const uint32_t numbers = Field(base, own, "tag");
+  if (!own || Number(base, numbers, "rfid") != serial || Number(base, numbers, "prodid") != Number(base, tag, "toy id")) {
+    if (serial != g_failed_toy || g_failed_times < 3) StartLoad(ctx, base, tag);
+    return;
+  }
+  if (Target(base, own, "tag data") == tag) return;
+  // The same figure again. Its record is a new one, just read from the toy: from here on that one counts.
+  const bool playing = PlaysOwn(base);
+  if (BelongsTo(ctx, base, own, tag) && (!playing || BelongsTo(ctx, base, Kept(base, kObjectSlot), tag))) {
+    REXLOG_INFO("Extra players: player 3's figure is back on the portal, it is saved again");
+  }
+}
+
+// His own figure is loaded and he still plays another. A scene comes to its end first.
+bool ChangesFigure(uint8_t* base) {
+  const uint32_t cutscene = Find(base, g_cutscene);
+  return Target(base, Kept(base, kFigureSlot), "object info") && !PlaysOwn(base) &&
+         Number(base, Kept(base, kObjectSlot), "entered") == 1 && cutscene && !Word(base, cutscene + 0x20);
+}
+
+// A defeated Skylander has 0 health in "tag stored data", which the next one with these numbers starts from ("Activate/Deactivate
+// Minion" ops 349 to 357). The game wants another figure then; player 3 comes in again with his, so it gets its full health back.
+void Heal(uint8_t* base) {
+  const uint32_t stored = PortalList(base, "tag stored data"), tag = Target(base, Kept(base, kFigureSlot), "tag data");
+  for (uint32_t i = 0; tag && i < Count(base, stored); ++i) {
+    const uint32_t data = Item(base, stored, i);
+    if (Number(base, data, "rfid") != Number(base, tag, "toy serial") || Number(base, data, "prodid") != Number(base, tag, "toy id")) {
+      continue;
+    }
+    const int32_t most = Number(base, data, "data max");
+    if (most > 0) SetNumber(base, data, "data", most);
+    REXLOG_INFO("Extra players: player 3's figure starts with {} health", most);
+  }
+}
+
 // ---- 4. Player 3's Skylander: a copy of player 1's --------------------------------------------------------------------
 
 // 10. Whether player 3 has to come in again. Asked while player 1 is on the field, so his place is worth something.
@@ -725,14 +999,20 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   const bool has = Target(base, third, "loaded data") || Target(base, third, "minion");
   if (has && g_loops - looked < 60) return;
   looked = g_loops;
-  const uint32_t source = Target(base, first, "loaded data");
+  uint32_t source = Target(base, first, "loaded data");
   if (!source || !Target(base, first, "minion") || !Target(base, source, "object info") ||
       Number(base, source, "entered") != 1 || Number(base, source, "changed") != 0) {
     return;  // player 1 is not on the field
   }
   // Joined and without a Skylander; or with one that has to be made again. Then the old object, let go by the entry's "loaded
   // data" when the new one enters and by kObjectSlot below, is gone with its last reference.
-  if (has && !ComesAgain(base, first, third)) return;
+  const bool changes = has && ChangesFigure(base);
+  if (has && !changes && !ComesAgain(base, first, third)) return;
+  if (const uint32_t own = Kept(base, kFigureSlot); Target(base, own, "object info")) {
+    source = own;
+    if (changes) REXLOG_INFO("Extra players: player 3 changes to his own figure");
+    if (Number(base, third, "respawning") == 1) Heal(base);
+  }
   NotAroundHimself(base);
   const uint32_t copy = Grow(ctx, base, objects);
   if (!copy) return;
@@ -753,12 +1033,13 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   if (!good) {
     Call(sub_82259330, ctx, base, objects, 3);
     g_players = g_third_controller = 0;
-    REXLOG_WARN("Extra players: player 1's loaded object {:08X} could not be copied", source);
+    REXLOG_WARN("Extra players: the loaded object {:08X} could not be copied", source);
     return;
   }
   g_copy = copy;
   Keep(ctx, base, kObjectSlot, copy);
-  REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of player 1's loaded object {:08X}", copy, source);
+  REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of {} loaded object {:08X}", copy,
+              source == Kept(base, kFigureSlot) ? "his own" : "player 1's", source);
 }
 
 // ---- 12. One figure, two players ----------------------------------------------------------------------------------------
@@ -777,7 +1058,11 @@ void KeepRecord(uint8_t* base) {
     SetWord(base, stored + 0x20, Word(base, live + 0x20));
   }
   // "Activate/Deactivate Minion" writes the figure's number (op 347) and finds the record with it in the same turn (op 349).
-  if (Number(base, object, "entered") == 1) SetNumber(base, Field(base, object, "tag"), "rfid", kNoFigure);
+  if (Number(base, object, "entered") != 1) return;
+  // With a figure of his own the number is right, but not when that one falls: he comes in again without taking it off the portal.
+  const uint32_t health = PlaysOwn(base) ? Target(base, Item(base, g_players, 2), "hp") : 0;
+  const bool stands = Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) > 0;
+  SetNumber(base, Field(base, object, "tag"), "rfid", stands ? Number(base, Target(base, object, "tag data"), "toy serial") : kNoFigure);
 }
 
 // ---- 14. and 15. The camera and his leash -----------------------------------------------------------------------------------
@@ -943,6 +1228,11 @@ REX_HOOK_RAW(sub_821E2530) {
   uint32_t next = 0;
   const uint32_t op = ctx.r3.u32;
   if (!On() || !PlayersLoop(base, op, next)) {
+    // 18. "Create Loaded Object" goes through the figures by number (ops 84 and 85): the count here, the figure in "set reference".
+    const uint32_t turns = On() ? Word(base, op + 0x20) : 0;
+    if (const uint32_t tags = Is(base, turns, kExpression) ? FiguresCounted(ctx, base, Word(base, turns + 8)) : 0) {
+      return WithoutHisFigure(__imp__sub_821E2530, ctx, base, tags);
+    }
     __imp__sub_821E2530(ctx, base);
     // Eight turns still, from another one on: the angle goes past 360 degrees, nothing else in these loops uses the turn.
     if (g_third_is_placed && g_players && Word(base, op + 0x24) == 8 && Word(base, op + 0x1C) == 0 && LooksAround(base, op)) {
@@ -967,6 +1257,7 @@ REX_HOOK_RAW(sub_821E2530) {
   static bool told = false;
   if (g_players) {
     KeepRecord(base);
+    OwnFigure(ctx, base);
     PlacePanel(base);
     AimCamera(ctx, base);
     LogPlayers(base);
@@ -1150,6 +1441,8 @@ REX_HOOK_RAW(sub_821D8408) {
   if (!On() || !g_players || (!g_third_controller && !Kept(base, kObjectSlot))) return __imp__sub_821D8408(ctx, base);
   const uint32_t op = ctx.r3.u32, target = Word(base, op + 0x1C), source = Word(base, op + 0x20);
 
+  if (const uint32_t tags = FiguresCounted(ctx, base, source)) return WithoutHisFigure(__imp__sub_821D8408, ctx, base, tags);  // 18.
+
   // 9. Whose place is looked for next: "Portal - Exit Object", "Portal - Respawn Player" and "Game - Init Minions in Level"
   // set "joined scr" to the player's entry (ops 14, 8 and 141), "Portal - Enter Object" sets the entry's "loaded data" to the
   // object that enters (op 74).
@@ -1240,6 +1533,9 @@ REX_HOOK_RAW(sub_821D8408) {
 // still in the list, nothing is done.
 REX_HOOK_RAW(sub_821D5468) {
   if (g_third_aims == Aim::kNumber) NumberCamera(base);
+  if (const uint32_t tags = On() && g_players ? FiguresCounted(ctx, base, Word(base, ctx.r3.u32 + 0x20)) : 0) {
+    return WithoutHisFigure(__imp__sub_821D5468, ctx, base, tags);  // 18.
+  }
   const uint32_t object = On() && g_players ? Kept(base, kObjectSlot) : 0;
   const uint32_t path = object ? Word(base, ctx.r3.u32 + 0x20) : 0;
   if (!object || !PortalControlPathIs(base, path, "loaded objects") || Number(base, object, "entered") != 1) {
@@ -1263,7 +1559,8 @@ REX_HOOK_RAW(sub_821E2720) {
   if (!On() || !g_players) return __imp__sub_821E2720(ctx, base);
   const uint32_t op = ctx.r3.u32, path = Word(base, op + 0x1C);
   if (PortalPathIs(base, path, "loaded objects", "changed")) OfferCopy(ctx, base, op);
-  // 18. The scripts change between character places 0 and 1: they do not see what is loaded into the others.
+  if (const uint32_t tags = FiguresCounted(ctx, base, path)) return WithoutHisFigure(__imp__sub_821E2720, ctx, base, tags);  // 18.
+  // The scripts change between character places 0 and 1: they do not see what is loaded into the others.
   if (const uint32_t streams = StartsAt(base, path, "Level Stream Tracking", "level streams loaded");
       streams && RunningMacro(base) == Macro::kPicksPlace) {
     const Without others(base, streams, [&](uint32_t stream) {
@@ -1319,6 +1616,7 @@ REX_HOOK_RAW(sub_8223DD20) {
     if (places != 2 && places != 3) continue;
     SetWord(base, kind + kPlaces, kWanted);
     Call(sub_82276920, ctx, base, kind + kContexts, kWanted);
+    if (Named(base, kind + 8, "character")) g_room = true;
     REXLOG_INFO("Extra players: kind {} has {} places instead of {}", i, kWanted, places);
   }
 }
