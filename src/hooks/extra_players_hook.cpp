@@ -68,8 +68,10 @@
 //     the picture gets no wider than for two, and a few seconds later he is fetched (10.).
 // 16. His panel. Everything the game shows of a player hangs on the entry's "hud main container", which "Portal - Join/Unjoin
 //     Player" puts into the lower left corner, and for player 2 into the lower right. Player 3's goes to the middle between them.
+// 17. Room for a figure of his own. The game makes two places for characters when it starts. With the setting on it makes four,
+//     and one more for a hat; the portal's scripts still use two, so nothing is loaded into the new ones yet.
 //
-// All of it runs on the scripts' one thread. With the setting off every hook goes straight to the game's function.
+// All of it runs on the scripts' one thread, 17. when the game starts, before there are scripts. With the setting off every hook goes straight to the game's function.
 
 #include <algorithm>
 #include <chrono>
@@ -115,6 +117,15 @@ extern "C" void sub_821DFB08(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void sub_821D4580(PPCContext& __restrict ctx, uint8_t* base);
 // The list's resize (list, count): a smaller count releases the items behind it.
 extern "C" void sub_82259330(PPCContext& __restrict ctx, uint8_t* base);
+// Makes the table of the streams' kinds (&list, pool, 5) from the exe's records at 0x820C48A0: "permanent", "level", "character",
+// "outfit", "item", "misc", each with its sizes and how many of it there are. Its one caller, sub_8217D860, then takes the memory
+// of every place out of the game's two big pools, once, before the first level.
+extern "C" void __imp__sub_8223DD20(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_8217D860(PPCContext& __restrict ctx, uint8_t* base);
+// A vector's room (&vector, count), as sub_8223DD20 calls it for each kind.
+extern "C" void sub_82276920(PPCContext& __restrict ctx, uint8_t* base);
+// The memory manager's pool for a number (manager, number, -1 = as things stand).
+extern "C" void sub_82266B18(PPCContext& __restrict ctx, uint8_t* base);
 // Assign to a counted pointer (&pointer, object): takes a reference to the new object, releases the old.
 extern "C" void sub_82187250(PPCContext& __restrict ctx, uint8_t* base);
 
@@ -1175,4 +1186,52 @@ REX_HOOK_RAW(sub_821E2720) {
   SetWord(base, players + 8, 2);
   __imp__sub_821E2720(ctx, base);
   SetWord(base, players + 8, 3);
+}
+
+// ---- 17. Room for a figure of his own -----------------------------------------------------------------------------------
+
+namespace {
+
+// The two big pools (igMemoryPool: size +0x14, in use +0x3C), asked for with the numbers that sub_8217D860 uses for the places'
+// memory: 9 (0x826569B8) for data, 11 (0x826569C0) for pictures.
+void LogPools(PPCContext& ctx, uint8_t* base, const char* when) {
+  constexpr uint32_t kManager = 0x826F4264;
+  for (const uint32_t at : {0x826569B8u, 0x826569C0u}) {
+    const uint32_t pool = Call(sub_82266B18, ctx, base, Word(base, kManager), Word(base, at), uint32_t(-1));
+    if (!Object(pool)) continue;
+    const uint32_t size = Word(base, pool + 0x14), used = Word(base, pool + 0x3C);
+    REXLOG_INFO("Extra players: memory {}: pool {:08X} number {}, {} of {} KB in use, {} KB free", when, pool, Word(base, at),
+                used >> 10, size >> 10, (size - used) >> 10);
+  }
+}
+
+}  // namespace
+
+// A place for a character takes 2.2 MB of data and 8 MB of pictures, one for an outfit 0.1 and 0.4 (the records above). In five
+// memory pictures with two places the pools have 62 and 36 MB free. The counts are changed in the table that was just made, not in
+// the exe's records; the scripts ask for a place by kind and number (sub_8217D548), so the later kinds may move up. Four characters,
+// not three: a hat goes into the outfit place with its character's number, and outfit place 2 is the levels' own ("Portal -
+// Load Hat"), so player 3's number will be 3.
+REX_HOOK_RAW(sub_8223DD20) {
+  constexpr uint32_t kPlaces = 0x24, kContexts = 0x28, kWanted = 4;
+  const uint32_t result = ctx.r3.u32;
+  __imp__sub_8223DD20(ctx, base);
+  if (!On()) return;
+  const uint32_t kinds = Word(base, result);
+  for (uint32_t i = 0; i < Count(base, kinds); ++i) {
+    const uint32_t kind = Item(base, kinds, i);
+    if (!kind || (!Named(base, kind + 8, "character") && !Named(base, kind + 8, "outfit"))) continue;
+    const uint32_t places = Word(base, kind + kPlaces);
+    if (places != 2 && places != 3) continue;
+    SetWord(base, kind + kPlaces, kWanted);
+    Call(sub_82276920, ctx, base, kind + kContexts, kWanted);
+    REXLOG_INFO("Extra players: kind {} has {} places instead of {}", i, kWanted, places);
+  }
+}
+
+REX_HOOK_RAW(sub_8217D860) {
+  if (!On()) return __imp__sub_8217D860(ctx, base);
+  LogPools(ctx, base, "before the places");
+  __imp__sub_8217D860(ctx, base);
+  LogPools(ctx, base, "after them");
 }
