@@ -1038,7 +1038,12 @@ void ClaimFigures(PPCContext& ctx, uint8_t* base, uint32_t tags) {
     for (uint32_t i = 0; p.known_serial && (both || p.portal_gone) && i < Count(base, tags); ++i) {
       const uint32_t tag = Item(base, tags, i);
       if (Number(base, tag, "toy serial") != p.known_serial || Number(base, tag, "toy id") != p.known_id) continue;
-      if (IsTaken(base, tag) || IsAnothers(base, tag)) continue;
+      if (IsTaken(base, tag) || IsAnothers(base, tag)) {
+        // Somebody else plays it now and earns with it. When it is this one's again, the toy's own gold and experience count, not what the
+        // old record has ("Save - Attempt Reconnect Tag" would write that over them): so it goes through the wait like a new one.
+        if (PortalList(base, "loaded objects")) p.known_serial = 0;
+        break;
+      }
       const uint32_t claimed_at = p.claimed_at;
       Claim(ctx, base, p, tag);  // ends the loop: nothing is known of him any more
       p.claimed_at = claimed_at;  // nothing to be unsure about
@@ -1582,17 +1587,30 @@ bool Offer(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t objects) {
   return true;
 }
 
+// The copy never came in. He goes on with the object his entry has, and kObjectSlot is that one again: with the copy in it nothing would
+// ever be offered or loaded for him ("entered" 0, and not what the entry plays). ChangesFigure and CopyIsOld then ask for a new copy.
+void ForgetCopy(PPCContext& ctx, uint8_t* base) {
+  Extra& p = *g_copy_of;
+  const uint32_t played = g_players ? Target(base, Item(base, g_players, p.index), "loaded data") : 0;
+  if (played && Kept(base, p, kObjectSlot) == g_copy) Keep(ctx, base, p, kObjectSlot, played);
+  g_copy = 0;
+}
+
 // The copy still waits, but the scripts no longer see it: its "changed" is 0 or its "no entry" 1. When a figure comes on or off the
 // portal in the moment a copy is offered, the portal leaves its state "In Game" for a second, and "World Entry - Enter -> In Game" (ops 25
 // and 30) sets both without letting the copy in. Without this the player stayed away for good, and as only one copy is offered at a time,
 // nobody else came in or got a figure any more. Half a second apart; after ten times it is taken back, and he gets a new one.
 void OfferAgain(PPCContext& ctx, uint8_t* base, uint32_t objects) {
-  if (Number(base, g_copy, "changed") == 1 && Number(base, g_copy, "no entry") == 0) return;
-  if (g_loops - g_copy_of->offered_at < 60) return;
-  if (++g_copy_again > 10) {
+  // "Create Loaded Object" empties every object in the list whose figure went off.
+  const bool empty = !Target(base, g_copy, "object info");
+  if (!empty && Number(base, g_copy, "changed") == 1 && Number(base, g_copy, "no entry") == 0) return;
+  if (!empty && g_loops - g_copy_of->offered_at < 60) return;
+  if (empty || ++g_copy_again > 10) {
+    REXLOG_WARN("Extra players: player {}'s copy {:08X} {}, it is taken back", g_copy_of->Player(), g_copy,
+                empty ? "was emptied" : "does not come in");
+    SetNumber(base, g_copy, "changed", 0);
+    ForgetCopy(ctx, base);  // before the list lets it go: the entry's object is counted by then
     Call(sub_82259330, ctx, base, objects, 3);
-    REXLOG_WARN("Extra players: player {}'s copy {:08X} does not come in, it is taken back", g_copy_of->Player(), g_copy);
-    g_copy = 0;
     g_offer_failed_at = g_loops;
     return;
   }
@@ -1610,7 +1628,13 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   const uint32_t objects = ListAt(ctx, base, Word(base, op + 0x1C), Word(base, op + 0x28));
   if (!ListOf(base, objects, "Portal Loaded Data")) return;
   const uint32_t count = Count(base, objects);
-  if (g_copy && (count != 4 || Item(base, objects, 3) != g_copy)) g_copy = 0;  // another level's list
+  if (g_copy && (count != 4 || Item(base, objects, 3) != g_copy)) {  // another level's list
+    if (Number(base, g_copy, "entered") == 1) {
+      g_copy = 0;
+    } else {
+      ForgetCopy(ctx, base);
+    }
+  }
   if (g_offer_failed_at && g_loops - g_offer_failed_at < 1200) return;  // ten seconds
   // He left before he came in. "Portal - Enter Object" (ops 67 to 74) gives an object whose owner does not play to player 2, whose gold
   // and experience would go to that figure from then on. So it goes out of the list before that script looks for objects that
