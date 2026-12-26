@@ -83,6 +83,7 @@
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/xmemory.h>
 
 #include "script_objects.h"
 
@@ -326,12 +327,67 @@ uint32_t SetList(uint8_t* base, uint32_t set) {
   return Is(base, list, kList) ? list : 0;
 }
 
-// The struct behind the global reference "camera control data": always loaded data, at the same place in all five memory
-// pictures (ship, village, shop); its name is checked each time.
+// The scripts' global variables that are not reached from the players' list, found by class and name. Their addresses hold for
+// one language only: 0xB817CE7C, 0xB81ACF24 and 0xB81A3810 in five German memory pictures, not in the English run of
+// 2026-12-26 (its loaded objects lay 0x1800 lower). Each class and name is there once in all five pictures. They are always
+// loaded data, so one look is enough; each use checks class and name again and looks anew, at most every ten seconds.
+struct Global {
+  uint32_t vtable;
+  const char* name;
+  uint32_t at = 0;
+};
+Global g_camera_control{kReference, "camera control data"};
+Global g_minions{kSet, "Minions"};
+Global g_cutscene{kNumber, "Cutscene State"};
+
+bool IsGlobal(uint8_t* base, uint32_t at, const Global& global) {
+  return Word(base, at) == global.vtable && giantsrecomp::script::NameIs(base, at + 8, global.name);
+}
+
+// The physical memory around the scripts (0xB6EF56AC to 0xB87xxxxx in every run), 64 MB, only pages the game has.
+void FindGlobals(uint8_t* base) {
+  constexpr uint32_t kStart = 0xB6000000, kEnd = 0xBA000000, kStep = 0x10000;
+  const auto begin = std::chrono::steady_clock::now();
+  Global* const globals[] = {&g_camera_control, &g_minions, &g_cutscene};
+  for (Global* global : globals) global->at = 0;
+  rex::memory::Memory* memory = rex::system::kernel_memory();
+  for (uint32_t at = kStart; memory && at < kEnd;) {
+    rex::memory::BaseHeap* heap = memory->LookupHeap(at);
+    rex::memory::HeapAllocationInfo info{};
+    uint64_t end = at + kStep;
+    if (heap && heap->QueryRegionInfo(at, &info) && info.region_size) {
+      end = std::min<uint64_t>(uint64_t(at & ~(heap->page_size() - 1)) + info.region_size, kEnd);
+      const bool readable = (info.state & rex::memory::kMemoryAllocationCommit) && (info.protect & rex::memory::kMemoryProtectRead);
+      for (uint64_t a = at; readable && a + 0x24 <= end; a += 4) {
+        const uint32_t word = Word(base, uint32_t(a));
+        if (word != kReference && word != kSet && word != kNumber) continue;
+        for (Global* global : globals) {
+          if (word == global->vtable && !global->at && IsGlobal(base, uint32_t(a), *global)) global->at = uint32_t(a);
+        }
+      }
+    }
+    at = uint32_t(std::max<uint64_t>(end, uint64_t(at) + 4));
+  }
+  const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+  REXLOG_INFO("Extra players: 'camera control data' is at {:08X}, 'Minions' at {:08X}, 'Cutscene State' at {:08X}, found in {} ms",
+              g_camera_control.at, g_minions.at, g_cutscene.at, took);
+}
+
+uint32_t Find(uint8_t* base, Global& global) {
+  static uint32_t looked = 0;
+  if (global.at && IsGlobal(base, global.at, global)) return global.at;
+  global.at = 0;
+  if (!looked || g_loops - looked >= 1200) {
+    looked = g_loops ? g_loops : 1;
+    FindGlobals(base);
+  }
+  return global.at;
+}
+
+// The struct behind the global reference "camera control data", or 0.
 uint32_t CameraControl(uint8_t* base) {
-  constexpr uint32_t kCameraControl = 0xB817CE7C;
-  if (!giantsrecomp::script::NameIs(base, kCameraControl + 8, "camera control data") || !Is(base, kCameraControl, kReference)) return 0;
-  const uint32_t control = Word(base, kCameraControl + 0x1C);
+  const uint32_t reference = Find(base, g_camera_control);
+  const uint32_t control = reference ? Word(base, reference + 0x1C) : 0;
   return Is(base, control, kStruct) ? control : 0;
 }
 
@@ -353,8 +409,15 @@ const Leash& TheLeash(uint8_t* base) {
   leash.hold = metres("tether horiz dist");
   leash.warp = metres("tether horiz dist warp");
   leash.up = metres("warp vert dist ground");
-  leash.on = control && Number(base, control, "tether disabled") == 0 && leash.slide > 0 && leash.hold >= leash.slide &&
-             leash.warp >= leash.hold && leash.up > 0;
+  const int32_t disabled = Number(base, control, "tether disabled");
+  leash.on = control && disabled == 0 && leash.slide > 0 && leash.hold >= leash.slide && leash.warp >= leash.hold && leash.up > 0;
+  static std::string told;
+  const std::string now = fmt::format("{}: camera control {:08X}, disabled {}, slide {:.1f} hold {:.1f} warp {:.1f} up {:.1f}",
+                                      leash.on ? "on" : "off", control, disabled, leash.slide, leash.hold, leash.warp, leash.up);
+  if (now != told) {
+    told = now;
+    REXLOG_INFO("Extra players: player 3's leash is {}", now);
+  }
   return leash;
 }
 
@@ -466,9 +529,8 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
   // them. Ten without being on the field: "Init Minions in Level" lets everybody in within the first of them. Three after a
   // defeat: the falling and its sounds are over when "respawning" is set.
   constexpr uint32_t kFar = 240, kOut = 600, kGone = 1200, kFallen = 360, kTries = 3;
-  // The global "Cutscene State" (above 0: a scene runs), at the same place on the ship and in the village; its name is
-  // checked each time. The game's leash does nothing in a scene either (its ops 10 to 47): scenes move the players about.
-  constexpr uint32_t kCutscene = 0xB81A3810;
+  // The global "Cutscene State" is above 0 while a scene runs. The game's leash does nothing in a scene either (its ops 10 to
+  // 47): scenes move the players about.
   static uint32_t fine = 0, tries = 0;
   const uint32_t object = Kept(base, kObjectSlot);
   if (!g_third_controller || !object || Target(base, third, "loaded data") != object) {
@@ -493,15 +555,15 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
     tries = 0;
     return false;
   }
-  uint32_t scene = 1;
-  namespace script = giantsrecomp::script;
-  const bool known = script::NameIs(base, kCutscene + 8, "Cutscene State") && script::ReadU32(base, kCutscene + 0x20, scene);
-  static bool told = false;
-  if (!known && !told) {
-    told = true;
-    REXLOG_WARN("Extra players: no 'Cutscene State' at {:08X}, player 3 is not fetched when he is left behind", kCutscene);
+  const uint32_t cutscene = Find(base, g_cutscene);
+  const uint32_t scene = cutscene ? Word(base, cutscene + 0x20) : 1;
+  static uint32_t told = 0;  // what was said last, as 1 for no number, else the scene's number + 2
+  if (const uint32_t say = cutscene ? scene + 2 : 1; say != told) {
+    told = say;
+    REXLOG_INFO("Extra players: player 3 is {:.1f} along and {:.1f} up from player 1, 'Cutscene State' at {:08X} is {}: {}", along,
+                up, cutscene, scene, scene ? "he is not fetched now" : "he is fetched soon");
   }
-  if (!known || scene) {
+  if (scene) {
     fine = g_loops;
     return false;
   }
@@ -524,12 +586,10 @@ bool ComesAgain(uint8_t* base, uint32_t first, uint32_t third) {
 // "Portal - Enter Object" (op 118) looks for a place around the first of the set "Minions", the actors on the field. That can be
 // player 3's own old Skylander, which "Activate/Deactivate Minion" takes out only later (op 43; the ones behind it move up, op
 // 163 adds the new one at the end). Run of 2026-12-25: left behind by a level, he came in at his old place, and only the second
-// time beside player 2. So player 1's actor changes places with his. The set is in always loaded data, at the same place in all
-// five memory pictures; it is asked for its name each time. Swapping two of its items leaves every reference counted right.
+// time beside player 2. So player 1's actor changes places with his. Swapping two items
+// of the set leaves every reference counted right.
 void NotAroundHimself(uint8_t* base) {
-  constexpr uint32_t kMinions = 0xB81ACF24;
-  if (!giantsrecomp::script::NameIs(base, kMinions + 8, "Minions") || !Is(base, kMinions, kSet)) return;
-  const uint32_t list = Word(base, kMinions + kSetList), old = Kept(base, kActorSlot);
+  const uint32_t list = SetList(base, Find(base, g_minions)), old = Kept(base, kActorSlot);
   const uint32_t count = Is(base, list, kList) ? Count(base, list) : 0;
   if (!old || count < 2 || count > 8 || Item(base, list, 0) != old) return;
   const uint32_t first = Target(base, Item(base, g_players, 0), "minion");
@@ -658,6 +718,11 @@ void HoldThird(uint8_t* base) {
   const uint32_t third = Item(base, g_players, 2);
   const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
   const Leash& leash = TheLeash(base);
+  static bool told = false;
+  if (!told) {
+    told = true;
+    REXLOG_INFO("Extra players: the leash's script runs, player 3's actor {:08X}, player 1's {:08X}", own, other);
+  }
   if (!own || !other || !leash.on) return;
   float along = 0, up = 0;
   Apart(base, own, other, along, up);
@@ -898,16 +963,21 @@ REX_HOOK_RAW(sub_821D7948) {
   if (const uint32_t next = op + kCheckSize; g_third_enters && Word(base, next) == kSetReference &&
                                              IsSecondController(base, right) && SecondActor(base, Word(base, next + 0x1C))) {
     const uint32_t position = Word(base, kScriptPosition);
-    const bool can = SetList(base, Field(base, CameraControl(base), "cam target defs")) != 0;
+    const uint32_t control = CameraControl(base), defs = Field(base, control, "cam target defs");
+    const bool can = SetList(base, defs) != 0;
     if (can) {
       WithThirdController(__imp__sub_821D7948, ctx, base);
     } else {
       __imp__sub_821D7948(ctx, base);
     }
-    if (can && Word(base, kScriptPosition) == position) {
+    const uint32_t after = Word(base, kScriptPosition);
+    if (can && after == position) {
       g_third_aims = Aim::kReference;
     } else {
-      REXLOG_WARN("Extra players: player 3 did not get a camera target");
+      REXLOG_WARN("Extra players: player 3 did not get a camera target: {}, camera control {:08X}, its 'cam target defs' {:08X} "
+                  "with list {:08X}, script position {:08X} then {:08X}, compared {:08X} with player 3's controller {:08X}",
+                  can ? "the check failed" : "no list of targets", control, defs, Is(base, defs, kSet) ? Word(base, defs + kSetList) : 0,
+                  position, after, Word(base, kCheckedObject), g_third_controller);
     }
     return;
   }
