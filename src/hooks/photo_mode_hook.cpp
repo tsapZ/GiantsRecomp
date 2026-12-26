@@ -24,6 +24,7 @@
 #include <rex/ppc/context.h>
 
 #include "dev/where.h"
+#include "hooks/script_objects.h"
 #include "portal/photo_view.h"
 #include "portal_rex/photo_mode.h"
 
@@ -44,6 +45,14 @@ void StoreFloat(uint8_t* base, uint32_t address, float v) { rex::memory::store_a
 
 // The logic ran at the last question: no pause menu, no load.
 std::atomic<bool> g_runs{false};
+// "Cutscene State", a value of the scripts that are loaded once at the start: the macro "Game - Cutscene" sets it for every cutscene
+// and every talk with its box, and it is 0 in play (read from the scripts and seen as 0 in a Level_214 snapshot; the same value in
+// Trap Team was 1 with a cutscene running and at a question). Asked once after the mode has opened, on the game's thread; the first
+// time it has to be looked for, which takes some tens of milliseconds.
+enum class Scene { kNotAsked, kNone, kRuns };
+std::atomic<Scene> g_scene{Scene::kNotAsked};
+giantsrecomp::script::Named g_scene_state[] = {{0x820DF500, "Cutscene State"}};
+constexpr uint32_t kNumber = 0x20;  // of a script's value
 // The mode is on: time stopped, display away, the camera's answers ours.
 std::atomic<bool> g_active{false};
 std::atomic<bool> g_new_frame{false};  // a step of the game since the last camera
@@ -67,6 +76,15 @@ void FromPhoto(const float in[16], float out[16]) {
   constexpr int kFrom[4] = {1, 2, 0, 3};
   for (int row = 0; row < 4; ++row)
     for (int i = 0; i < 4; ++i) out[4 * row + i] = in[4 * kFrom[row] + i];
+}
+
+// A talk or a cutscene runs. The game's thread.
+bool SceneRuns(uint8_t* base) {
+  if (!giantsrecomp::script::FindNamed(base, g_scene_state)) {
+    REXLOG_WARN("Photo mode: the scripts' scene state isn't there");
+    return false;
+  }
+  return rex::memory::load_and_swap<uint32_t>(base + g_scene_state[0].at + kNumber) != 0;
 }
 
 // Starts from the camera the game drew the last frame with.
@@ -115,6 +133,12 @@ REX_HOOK_RAW(sub_8223C6C0) {
   __imp__sub_8223C6C0(ctx, base);
   if (!g_active) {
     g_runs = (ctx.r3.u32 & 0xFF) != 0;
+    if (!skylanders::PhotoModeOpen()) {
+      g_scene = Scene::kNotAsked;
+    } else if (g_scene == Scene::kNotAsked) {
+      g_scene = SceneRuns(base) ? Scene::kRuns : Scene::kNone;
+      if (g_scene == Scene::kRuns) skylanders::EndPhotoMode("a talk or a cutscene runs", true);
+    }
     return;
   }
   StoreFloat(base, step, 0);
@@ -132,7 +156,7 @@ REX_HOOK_RAW(sub_82198DB0) {
   // The first one of a frame moves ours, the others (reflections, shadows) get the same.
   const bool first = g_new_frame.exchange(false);
   if (!g_active) {
-    if (!first) return;
+    if (!first || g_scene != Scene::kNone) return;
     for (uint32_t i = 0; i < 16; ++i) g_game.view[i] = LoadFloat(base, out + 4 * i);
     g_game.angle = LoadFloat(base, out + kAngle);
     g_game.shape = LoadFloat(base, out + kShape);
