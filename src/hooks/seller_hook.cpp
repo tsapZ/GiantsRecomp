@@ -46,6 +46,8 @@
 #include "portal_rex/run_shop.h"
 
 REXCVAR_DECLARE(bool, run_seller);  // the library's (portal_rex/run_rules.cpp)
+REXCVAR_DECLARE(bool, run_shop);
+REXCVAR_DECLARE(bool, run_soul_gems);
 
 extern "C" void __imp__sub_821E2438(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821CAD98(PPCContext& __restrict ctx, uint8_t* base);
@@ -53,6 +55,8 @@ extern "C" void sub_821CA8B8(PPCContext& __restrict ctx, uint8_t* base);  // cop
 
 namespace giantsrecomp {
 namespace {
+
+bool SellerWanted() { return REXCVAR_GET(run_seller) && REXCVAR_GET(run_shop) && REXCVAR_GET(run_soul_gems); }
 
 using script::NameIs;
 using script::Readable;
@@ -283,7 +287,7 @@ void SellerFrame(PPCContext& ctx, uint8_t* base, const std::string& level, bool 
     g_copy = 0;
     g_lost = true;
   }
-  g_watch = g_copy || REXCVAR_GET(run_seller);
+  g_watch = g_copy || SellerWanted();
   if (!g_watch) return;
   if (g_frames_to_look) {
     --g_frames_to_look;
