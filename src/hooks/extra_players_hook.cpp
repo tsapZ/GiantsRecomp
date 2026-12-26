@@ -69,6 +69,8 @@
 //     the picture gets no wider than for two, and a few seconds later he is fetched (10.).
 // 16. His panel. Everything the game shows of a player hangs on the entry's "hud main container", which "Portal - Join/Unjoin
 //     Player" puts into the lower left corner, and for player 2 into the lower right. Player 3's goes to the middle between them.
+//     With player 4 all four stand in one row at the bottom, in the order 1, 3, 4, 2 and a little smaller, and the circle of the magic
+//     item stands above the row.
 // 17. Room for a figure of his own. The game makes two places for characters when it starts. With the setting on it makes four,
 //     and one more for a hat.
 // 18. A figure of his own. While players 1 and 2 have theirs on the portal, the first Skylander there that belongs to nobody is
@@ -1564,21 +1566,59 @@ void WeighCamera(uint8_t* base, Extra& p, uint32_t info) {
   }
 }
 
-// ---- 16. His panel --------------------------------------------------------------------------------------------------------
+// ---- 16. The panels -------------------------------------------------------------------------------------------------------
 
 // The container is a tfbSpriteInfo (820E22E8). The scripts' "alignment" (accessor BFBFBEC4, setter sub_821EF0F8) is bits 8 to 11
 // of the word at +0xA8, "align to parent" (BFBFBEEC, sub_821EF128) bits 12 to 15, both counted top-left, top-middle, top-right
-// and so on: the join writes 6 (bottom left) into both, for player 2 then 8 (bottom right). 7 is the middle of that row. The
-// setters write these bits and nothing else, so this does what one more line in that script would do. Each join makes a new
-// container: looked at before each turn of the players' loop.
-void PlacePanel(uint8_t* base, Extra& p) {
-  constexpr uint32_t kSprite = 0x820E22E8, kProperties = 0xA8, kBoth = 0xFF00, kLeft = 0x6600, kMiddle = 0x7700;
-  const uint32_t container = Target(base, Item(base, g_players, p.index), "hud main container");
-  if (!Is(base, container, kSprite)) return;
-  const uint32_t properties = Word(base, container + kProperties);
-  if ((properties & kBoth) != kLeft) return;
-  SetWord(base, container + kProperties, (properties & ~kBoth) | kMiddle);
-  REXLOG_INFO("Extra players: player {}'s panel {:08X} goes to the middle", p.Player(), container);
+// and so on: the join writes 6 (bottom left) into both, for player 2 then 8 (bottom right). 7 is the middle of that row. The place
+// (BFBFBD20, sub_821EEE40) is two shorts at +0xA4, in sixteenths, y downwards; the scale (BFBFBD04, sub_821EEFD8) three floats at
+// +0xBC, in percent. The setters write these words and nothing else, so this does what some more lines in that script would do.
+// sub_821F2368 works out each sprite's place anew from its parent's: a child's place and size are both multiplied by the parent's scale,
+// so the container takes the whole panel with it, held at its own corner.
+constexpr uint32_t kSprite = 0x820E22E8, kSpritePlace = 0xA4, kSpriteProperties = 0xA8, kSpriteScale = 0xBC;
+
+void PlaceSprite(uint8_t* base, uint32_t sprite, int32_t x, int32_t y) {
+  const uint32_t place = uint32_t(x * 16) << 16 | (uint32_t(y * 16) & 0xFFFF);
+  if (Word(base, sprite + kSpritePlace) != place) SetWord(base, sprite + kSpritePlace, place);
+}
+
+// Each join makes a new container: looked at before each turn of the players' loop. The screen's safe area, which the panels' corners
+// lie in, is 768 by 432 of these units, a panel 237 by 96 (memory pictures); what is drawn of one goes from 11 left of it to 227 (a
+// picture of the run giants_p3t_1). Four at 80 percent, 198 apart, leave 7 or 8 between them. Without player 4 players 1 and 2
+// are left alone, and player 3 stands in the middle as ever.
+void PlacePanels(uint8_t* base) {
+  constexpr uint32_t kBoth = 0xFF00, kLeft = 0x6600, kMiddle = 0x7700, kWhole = 0x42C80000, kSmall = 0x42A00000;  // 100 and 80 as floats
+  constexpr int32_t kApart = 198, kItemUp = -84;
+  const auto panel = [&](uint32_t i) {
+    const uint32_t container = Target(base, Item(base, g_players, i), "hud main container");
+    return Is(base, container, kSprite) ? container : 0;
+  };
+  const bool row = Number(base, Item(base, g_players, 3), "playing") == 1 && panel(3);
+  static bool was_row = false;
+  for (uint32_t i = 0; i < Count(base, g_players); ++i) {
+    const uint32_t container = panel(i);
+    if (!container) continue;
+    if (row || was_row) {
+      for (const uint32_t axis : {0u, 4u}) SetWord(base, container + kSpriteScale + axis, row ? kSmall : kWhole);
+    }
+    if (i < 2) continue;
+    const uint32_t properties = Word(base, container + kSpriteProperties), now = properties & kBoth, wanted = row ? kLeft : kMiddle;
+    if (now != wanted && (now == kLeft || now == kMiddle)) {
+      SetWord(base, container + kSpriteProperties, (properties & ~kBoth) | wanted);
+      REXLOG_INFO("Extra players: player {}'s panel {:08X} goes {}", i + 1, container, row ? "into the row" : "to the middle");
+    }
+    if (row || was_row) PlaceSprite(base, container, row ? kApart * int32_t(i - 1) : 0, 0);
+  }
+  // "Portal - Activate/Deactivate Item" (ops 100 to 115) puts the item's circle, 88 by 88, into the middle of the same line. A new item is a
+  // new circle at 0.
+  if (row || was_row) {
+    const uint32_t reference = Find(base, g_portal_control);
+    const uint32_t control = reference ? Target(base, Word(base, reference + 0x1C), "item control data") : 0;
+    const uint32_t circle = Target(base, control, "item main container");
+    if (Is(base, circle, kSprite)) PlaceSprite(base, circle, 0, row ? kItemUp : 0);
+  }
+  if (row != was_row) REXLOG_INFO("Extra players: the panels {}", row ? "stand in one row" : "are in their old places again");
+  was_row = row;
 }
 
 // ---- 9. A place of his own ----------------------------------------------------------------------------------------------
@@ -1666,7 +1706,7 @@ REX_HOOK_RAW(sub_821E2530) {
       KeepRecord(base, p);
     }
     OwnFigure(ctx, base, g_third);
-    PlacePanel(base, g_third);
+    PlacePanels(base);
     for (Extra& p : g_extras) AimCamera(ctx, base, p);
     LogPlayers(base);
   } else if (!told && !ListOf(base, list, "Player Joined Data")) {
