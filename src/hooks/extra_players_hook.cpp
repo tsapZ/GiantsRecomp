@@ -843,7 +843,8 @@ void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
   uint32_t found = 0;
   const bool ready = both && !OthersMayChange(base);
   for (uint32_t i = 0; ready && !found && i < Count(base, tags); ++i) {
-    // "toy load hint" is the last that the save script sets from a figure's first block, "is item" just before. "error state": the
+    // "toy load hint" is the last that the save script sets from a figure's first block, "is item" just before. A Sidekick is an item for
+    // the game too (toy 519, Trigger Snappy, in the runs 12d1 to 12d5): it takes the item's place, nobody can play it. "error state": the
     // game could not read or write it (1, 2) or found another toy's data on it (10).
     const uint32_t tag = Item(base, tags, i);
     if (Number(base, tag, "is item") != 0 || Number(base, tag, "toy serial") == 0 || !Target(base, tag, "toy load hint")) continue;
