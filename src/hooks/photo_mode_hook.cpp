@@ -14,6 +14,7 @@
 //   - The photo camera moves with the first camera that is asked for after a step of the game.
 
 #include "hooks/photo_mode_hook.h"
+#include "hooks/photo_walls_hook.h"
 
 #include <atomic>
 #include <cstdint>
@@ -37,7 +38,6 @@ namespace {
 
 constexpr uint32_t kNear = 0x40, kFar = 0x44, kAngle = 0x48, kShape = 0x4C;  // behind the view matrix
 constexpr float kUnits = 1;   // as large as in Spyro's Adventure
-constexpr float kAhead = 15;  // the ball the camera stays in is around the point this far in front of it
 constexpr float kDegrees = 57.2957795f;
 
 float LoadFloat(uint8_t* base, uint32_t address) { return rex::memory::load_and_swap<float>(base + address); }
@@ -101,13 +101,13 @@ void Begin() {
   g_active = true;
   REXLOG_INFO("Photo mode: the game's time stands still, camera at {} {} {}, {} degrees", g_first.eye.x, g_first.eye.y,
               g_first.eye.z, g_first.fov);
+  giantsrecomp::BeginPhotoWalls(g_first);
 }
 
-void Frame() {
+void Frame(PPCContext& ctx, uint8_t* base, float near_plane) {
   using namespace skylanders::portal;
-  const PhotoVec middle{g_first.eye.x + g_first.forward.x * kAhead, g_first.eye.y + g_first.forward.y * kAhead,
-                        g_first.eye.z + g_first.forward.z * kAhead};
-  const PhotoPose pose = skylanders::PhotoCameraFrame(g_first, middle, {});
+  const auto around = giantsrecomp::PhotoWallsNow(ctx, base, near_plane);
+  const PhotoPose pose = skylanders::PhotoCameraFrame(g_first, around.middle, around.walls);
   float view[16];
   ViewOfPose(pose, kUnits, view);
   FromPhoto(view, g_ours.view);
@@ -163,7 +163,7 @@ REX_HOOK_RAW(sub_82198DB0) {
     Begin();
   }
   if (!g_active) return;
-  if (first) Frame();
+  if (first) Frame(ctx, base, LoadFloat(base, out + kNear));
   for (uint32_t i = 0; i < 16; ++i) StoreFloat(base, out + 4 * i, g_ours.view[i]);
   StoreFloat(base, out + kAngle, g_ours.angle);
 }
