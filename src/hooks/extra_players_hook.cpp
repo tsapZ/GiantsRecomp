@@ -69,11 +69,14 @@
 // 16. His panel. Everything the game shows of a player hangs on the entry's "hud main container", which "Portal - Join/Unjoin
 //     Player" puts into the lower left corner, and for player 2 into the lower right. Player 3's goes to the middle between them.
 // 17. Room for a figure of his own. The game makes two places for characters when it starts. With the setting on it makes four,
-//     and one more for a hat; the portal's scripts still use two, so nothing is loaded into the new ones yet.
+//     and one more for a hat.
+// 18. A figure of his own. Not there yet, only this:
+//     The portal's scripts go on using character places 0 and 1: where they pick one, the others are left out of the list.
 //
 // All of it runs on the scripts' one thread, 17. when the game starts, before there are scripts. With the setting off every hook goes straight to the game's function.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -332,13 +335,96 @@ bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
   return Is(base, a, kReference) && b && Named(base, b + 0x1C, list) && Named(base, a + 8, "portal control data");
 }
 
-// ---- The camera control -----------------------------------------------------------------------------------------------
+// ---- The macro that runs, and lists with something left out ------------------------------------------------------------------
+
+// A use-macro op (sub_821C4490) puts its macro here (lis -32149, addi -6780) and the one before into the macro's +0x34; the end of
+// the macro (sub_821C4738) puts that one back. A macro's name is at +8. So any op's hook can ask in which macro the op stands.
+constexpr uint32_t kRunningMacro = 0x826AE584;
+
+enum class Macro : uint8_t { kOther, kPicksPlace };
+struct MacroName {
+  std::string_view name;
+  Macro macro;
+};
+constexpr MacroName kMacros[] = {
+    // Both take 1 minus the place of the first character that is loaded (ops 39 and 40; 6 to 19).
+    {"Portal - Load Portal Object NEW", Macro::kPicksPlace},
+    {"Portal - Load Replacement Character Stream", Macro::kPicksPlace},
+};
+
+// Asked for some of the ops only. Each macro's name is compared once: kept by the macro's address and its name's, as a level's macros
+// go and their memory is used again.
+Macro RunningMacro(uint8_t* base) {
+  struct Known {
+    uint64_t key = 0;
+    Macro macro = Macro::kOther;
+  };
+  static std::array<Known, 1024> seen;
+  const uint32_t running = Word(base, kRunningMacro);
+  if (!Object(running)) return Macro::kOther;
+  const uint64_t key = uint64_t(running) << 32 | Word(base, running + 8);
+  Known& known = seen[(running >> 2) % seen.size()];
+  if (known.key == key) return known.macro;
+  known = {key, Macro::kOther};
+  for (const MacroName& each : kMacros) {
+    if (Named(base, running + 8, each.name)) known.macro = each.macro;
+  }
+  return known.macro;
+}
+
+// While this stands, a list is without the items that `hide` picks: the others move up, the count goes down, and both are as before
+// afterwards. For one op that only reads the list; what it takes out of it, it counts itself.
+class Without {
+ public:
+  template <typename Hide>
+  Without(uint8_t* base, uint32_t list, Hide hide) : base_(base), list_(list) {
+    const uint32_t count = Count(base, list), items = count && count <= kMost ? Word(base, list + 0x14) : 0;
+    if (!Object(items)) return;
+    std::array<uint32_t, kMost> hidden;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      all_[i] = Word(base, items + 4 * i);
+      if (Object(all_[i]) && hide(all_[i])) {
+        hidden[i - kept] = all_[i];
+      } else {
+        SetWord(base, items + 4 * kept++, all_[i]);
+      }
+    }
+    for (uint32_t i = kept; i < count; ++i) SetWord(base, items + 4 * i, hidden[i - kept]);
+    SetWord(base, list + 8, kept);
+    count_ = count;
+  }
+  ~Without() {
+    if (!count_) return;
+    const uint32_t items = Word(base_, list_ + 0x14);
+    for (uint32_t i = 0; i < count_; ++i) SetWord(base_, items + 4 * i, all_[i]);
+    SetWord(base_, list_ + 8, count_);
+  }
+  Without(const Without&) = delete;
+  Without& operator=(const Without&) = delete;
+
+ private:
+  static constexpr uint32_t kMost = 64;
+  uint8_t* base_;
+  uint32_t list_, count_ = 0;
+  std::array<uint32_t, kMost> all_;
+};
 
 // A set's list, or 0.
 uint32_t SetList(uint8_t* base, uint32_t set) {
   const uint32_t list = Is(base, set, kSet) ? Word(base, set + kSetList) : 0;
   return Is(base, list, kList) ? list : 0;
 }
+
+// The list <set> of the global struct <name>, when a path starts with these two, or 0.
+uint32_t StartsAt(uint8_t* base, uint32_t path, std::string_view name, std::string_view set) {
+  if (Count(base, path) < 2) return 0;
+  const uint32_t a = Item(base, path, 0), b = Item(base, path, 1);
+  if (!Is(base, a, kStruct) || !b || !Named(base, b + 0x1C, set) || !Named(base, a + 8, name)) return 0;
+  return SetList(base, Field(base, a, set));
+}
+
+// ---- The camera control -----------------------------------------------------------------------------------------------
 
 // The scripts' global variables that are not reached from the players' list, found by class and name. Their addresses hold for
 // one language only: 0xB817CE7C, 0xB81ACF24 and 0xB81A3810 in five German memory pictures, not in the English run of
@@ -1177,6 +1263,14 @@ REX_HOOK_RAW(sub_821E2720) {
   if (!On() || !g_players) return __imp__sub_821E2720(ctx, base);
   const uint32_t op = ctx.r3.u32, path = Word(base, op + 0x1C);
   if (PortalPathIs(base, path, "loaded objects", "changed")) OfferCopy(ctx, base, op);
+  // 18. The scripts change between character places 0 and 1: they do not see what is loaded into the others.
+  if (const uint32_t streams = StartsAt(base, path, "Level Stream Tracking", "level streams loaded");
+      streams && RunningMacro(base) == Macro::kPicksPlace) {
+    const Without others(base, streams, [&](uint32_t stream) {
+      return Number(base, stream, "type") == 0 && Number(base, stream, "slot") >= 2;
+    });
+    return __imp__sub_821E2720(ctx, base);
+  }
   // One figure for each playing entry is what "Num Tags = Num Players", "Too Many Minions" and "P2 Need A Minion" ask for.
   // The subset is a list of its own, made while the op runs.
   const uint32_t players = g_players;
