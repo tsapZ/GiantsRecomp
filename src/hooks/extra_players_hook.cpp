@@ -76,7 +76,8 @@
 //     writes that toy as every other. It is loaded with the game's own queue: an entry in "load requests", which "Portal - Manage
 //     Load Queue" works off, into character place 3, or 2 when he plays the one in 3: so he can change the figure as
 //     well. The loaded character enters its own description into our loaded object, which then is what his copies are made
-//     from (4.) instead of player 1's. Taken off the portal he plays on, and what he earns is not saved: there is no toy to write.
+//     from (4.) instead of player 1's. Taken off the portal he plays on, with a message, and what he earned goes to the toy when it is
+//     back: the game's own way after the portal was away, which allows less than 500 gold or experience.
 //     The portal's scripts go on using character places 0 and 1: where they pick one, the others are left out of the list.
 // 19. Experience. The balls go to the first or the last player, whoever has less this session, and "Award Experience" gives them
 //     to player 2's figure when that one's actor collected them, else to player 1's. With a figure of his own player 3 takes his
@@ -102,6 +103,7 @@
 #include <rex/system/xmemory.h>
 
 #include "game/portal_prompt_watch.h"
+#include "portal_rex/portal_menu.h"
 #include "script_objects.h"
 
 REXCVAR_DEFINE_BOOL(extra_players, false, "Gameplay",
@@ -1010,6 +1012,27 @@ void WatchLoad(PPCContext& ctx, uint8_t* base) {
               Number(base, tag, "toy id"), object, info, g_loops - g_load_from);
 }
 
+// He plays a figure that is not on the portal. The game stops players 1 and 2 then and asks for theirs; its scripts for that know two
+// players. So he plays on, and a message says that it has to go back: after two seconds, not for a change of figures, and again every
+// minute. Put back, "Save - Attempt Reconnect Tag" gives the toy what he earned, but only below 500 of each. Not while the portal is
+// away: the game's own screen says that.
+void TellFigureOff(uint8_t* base) {
+  constexpr uint32_t kOff = 240, kAgain = 7200;
+  static uint32_t on_at = 0, told_at = 0;
+  if (Kept(base, kTagSlot) || !PlaysOwn(base) || g_portal_gone) {
+    on_at = g_loops;
+    told_at = 0;
+    return;
+  }
+  if (g_loops - on_at < kOff || (told_at && g_loops - told_at < kAgain)) return;
+  told_at = g_loops;
+  skylanders::PostPortalToast("Player 3's Skylander is off the portal.\nPut it back, or what it earns is lost.",
+                              "Der Skylander von Spieler 3 steht nicht auf dem Portal.\nStell ihn zur\xC3\xBC" "ck, sonst geht verloren, was er "
+                              "verdient.",
+                              6.0f);
+  REXLOG_INFO("Extra players: a message says that player 3's figure is off the portal");
+}
+
 // Before each turn of the players' loop.
 void OwnFigure(PPCContext& ctx, uint8_t* base) {
   static uint32_t played = 0;
@@ -1028,6 +1051,7 @@ void OwnFigure(PPCContext& ctx, uint8_t* base) {
     return;
   }
   if (!tags) return;
+  TellFigureOff(base);
   const uint32_t tag = Kept(base, kTagSlot), own = Kept(base, kFigureSlot);
   if (!tag || Number(base, tag, "initial load complete") != 1) return;
   const int32_t serial = Number(base, tag, "toy serial");
