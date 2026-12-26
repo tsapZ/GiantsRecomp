@@ -366,7 +366,7 @@ bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
 // the macro (sub_821C4738) puts that one back. A macro's name is at +8. So any op's hook can ask in which macro the op stands.
 constexpr uint32_t kRunningMacro = 0x826AE584, kMacroBefore = 0x34;
 
-enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures, kSharesExperience, kAwardsExperience };
+enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures, kSharesExperience, kAwardsExperience, kReconnects };
 struct MacroName {
   std::string_view name;
   Macro macro;
@@ -385,6 +385,7 @@ constexpr MacroName kMacros[] = {
     {"Portal Control - Global - Action - Create Loaded Object", Macro::kCountsFigures},
     {"XP Balls - Distibute Evenly in Co-Op", Macro::kSharesExperience},  // the game's own spelling
     {"Game - Award Experience", Macro::kAwardsExperience},
+    {"Save - Attempt Reconnect Tag", Macro::kReconnects},
 };
 
 // Asked for some of the ops only. Each macro's name is compared once: kept by the macro's address and its name's, as a level's macros
@@ -734,6 +735,13 @@ bool BothHaveTheirs(uint8_t* base, uint32_t tags) {
   return true;
 }
 
+bool AnyHasTheirs(uint8_t* base, uint32_t tags) {
+  for (uint32_t i = 0; i < 2; ++i) {
+    if (Contains(base, tags, Target(base, Target(base, Item(base, g_players, i), "loaded data"), "tag data"))) return true;
+  }
+  return false;
+}
+
 // Whether a new figure may be meant for player 1 or 2: one of them is defeated ("respawning", set when the falling is over, or no
 // health), or the portal screen is up (portal_prompt_watch.cpp, the state's name in the game's portal script).
 bool OthersMayChange(uint8_t* base) {
@@ -752,10 +760,15 @@ uint32_t g_waits_since = 0;   // the loop at which the figure in kWaitingSlot wa
 uint32_t g_claimed_at = 0;    // the loop at which his figure became his
 bool g_drop_load = false;     // the character that loads is of a figure that is not his any more
 bool g_copies_again = false;  // the figure he plays is not his any more: he takes player 1's Skylander again
+int32_t g_known_serial = 0;   // the figure that was surely his and is off the portal, 0: none
+int32_t g_known_id = 0;
+bool g_portal_gone = false;   // it went together with player 1's and 2's: the portal itself was away
+bool g_others_there = false;  // players 1 and 2 had theirs on the portal when his was last seen there
 
 void Claim(PPCContext& ctx, uint8_t* base, uint32_t tag) {
   Keep(ctx, base, kTagSlot, tag);
   Keep(ctx, base, kWaitingSlot, 0);
+  g_known_serial = 0;
   for (uint32_t i = 0; i < 2; ++i) {
     Keep(ctx, base, i ? kSecondTagSlot : kFirstTagSlot, Target(base, Target(base, Item(base, g_players, i), "loaded data"), "tag data"));
   }
@@ -780,7 +793,9 @@ void GiveBack(PPCContext& ctx, uint8_t* base, uint32_t tag) {
 }
 
 // Looks which figure is player 3's, `tags` being "portal save control.tag data", one record for each figure on the portal. Not
-// while player 1's or 2's is missing there or may be changed: then the next one is theirs.
+// while player 1's or 2's is missing there or may be changed: then the next one is theirs. The figure he had is his again at once,
+// known by its numbers. A portal that was away for a moment takes all records with it ("Save - Manage Portal Tags" ops 98 to 109), and
+// the figures come back one by one: then his does not wait for the other two, or "Create Loaded Object" would give it a place of theirs.
 void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
   if (const uint32_t tag = Kept(base, kTagSlot)) {
     if (Contains(base, tags, tag)) {
@@ -788,15 +803,31 @@ void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
           (!Contains(base, tags, Kept(base, kFirstTagSlot)) || !Contains(base, tags, Kept(base, kSecondTagSlot)))) {
         GiveBack(ctx, base, tag);
       }
+      g_others_there = BothHaveTheirs(base, tags);
       return;
     }
     REXLOG_INFO("Extra players: player 3's figure {} is off the portal; he plays on, and nothing is saved until it is back",
                 Number(base, tag, "toy id"));
+    // Not one that was his for a moment only: it goes through the wait again.
+    const bool sure = g_loops - g_claimed_at >= kUnsure;
+    g_known_serial = sure ? Number(base, tag, "toy serial") : 0;
+    g_known_id = Number(base, tag, "toy id");
+    g_portal_gone = g_others_there && !AnyHasTheirs(base, tags);
     Keep(ctx, base, kTagSlot, 0);
   }
   if (!g_third_controller || !g_players || !g_room) return;
+  const bool both = BothHaveTheirs(base, tags);
+  if (both) g_portal_gone = false;
+  for (uint32_t i = 0; g_known_serial && (both || g_portal_gone) && i < Count(base, tags); ++i) {
+    const uint32_t tag = Item(base, tags, i);
+    if (Number(base, tag, "toy serial") != g_known_serial || Number(base, tag, "toy id") != g_known_id || IsTaken(base, tag)) continue;
+    const uint32_t claimed_at = g_claimed_at;
+    Claim(ctx, base, tag);
+    g_claimed_at = claimed_at;  // nothing to be unsure about
+    return;
+  }
   uint32_t found = 0;
-  const bool ready = BothHaveTheirs(base, tags) && !OthersMayChange(base);
+  const bool ready = both && !OthersMayChange(base);
   for (uint32_t i = 0; ready && !found && i < Count(base, tags); ++i) {
     // "toy load hint" is the last that the save script sets from a figure's first block, "is item" just before. "error state": the
     // game could not read or write it (1, 2) or found another toy's data on it (10).
@@ -828,6 +859,42 @@ uint32_t FiguresCounted(PPCContext& ctx, uint8_t* base, uint32_t path) {
 void WithoutHisFigure(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t tags) {
   const Without his(base, tags, [&](uint32_t item) { return IsHisFigure(base, item); });
   function(ctx, base);
+}
+
+// "Save - Attempt Reconnect Tag" runs for each figure whose first two blocks were just read ("Save - Manage Portal Tags" op 384). It looks
+// in "loaded objects" for the same toy (ops 5 and 6), hands what was earned and not yet saved over to the new record (ops 8 to 52: only
+// where the game allows a difference, below 500) and links the object to it (55 to 57). Player 3's object is not in that list, so for the
+// op that looks it is shown as a fourth, the way sub_821D5468 below does: the op makes a list of its own of what it finds, and the place
+// behind the third is there (checked). Only for the record that is his by ClaimFigure's rules, or player 1 would share his toy's record.
+// Returns the list when that is to be done, and the object.
+uint32_t ReconnectsHis(PPCContext& ctx, uint8_t* base, uint32_t path, uint32_t& object) {
+  if (Count(base, path) != 5 || Item(base, path, 2) || RunningMacro(base) != Macro::kReconnects) return 0;
+  const uint32_t a = Item(base, path, 0), b = Item(base, path, 1), c = Item(base, path, 4);
+  if (!Is(base, a, kReference) || !Named(base, a + 8, "portal control data") || !b || !Named(base, b + 0x1C, "loaded objects") || !c ||
+      !Named(base, c + 0x1C, "toy serial")) {
+    return 0;
+  }
+  const uint32_t control = Find(base, g_save_control), tag = Target(base, control, "loading tag data");
+  const uint32_t tags = SetList(base, Field(base, control, "tag data")), objects = PortalList(base, "loaded objects");
+  if (!tag || !tags || !objects) return 0;
+  ClaimFigure(ctx, base, tags);
+  object = Kept(base, PlaysOwn(base) ? kObjectSlot : kFigureSlot);
+  const uint32_t before = Target(base, object, "tag data");
+  if (tag != Kept(base, kTagSlot) || before == tag || !SameToy(base, before, tag) || Contains(base, objects, object)) return 0;
+  return Count(base, objects) == 3 && Word(base, objects + 0xC) >= 4 && Object(Word(base, objects + 0x14)) ? objects : 0;
+}
+bool g_his_reconnects = false;  // from that op on until the macro links his object
+
+// The macro's "set reference" to the new record. Another difference than the game allows sets "error state" 10 (op 54): players 1 and 2
+// then get the toy as it is, through the portal screen, and "Create Loaded Object" (op 13) sets it back to 0. Nobody does that for
+// player 3, and the portal screen would come again and again: so it is done here. The toy's own values count then.
+void Reconnected(uint8_t* base) {
+  const uint32_t tag = Kept(base, kTagSlot);
+  const bool differs = Number(base, tag, "error state") == 10;
+  if (differs) SetNumber(base, tag, "error state", 0);
+  g_his_reconnects = false;
+  REXLOG_INFO("Extra players: player 3's figure {} is back on the portal, {}", Number(base, tag, "toy id"),
+              differs ? "what he earned without it is lost: too much, or not only gold and experience" : "with what he earned without it");
 }
 
 uint32_t g_load_from = 0;     // the loop at which the load that runs was asked for
@@ -955,6 +1022,7 @@ void OwnFigure(PPCContext& ctx, uint8_t* base) {
     // He has left: the figure is one too many for the game again, as it is without him.
     if (g_loops - played > 240 && (Kept(base, kTagSlot) || Kept(base, kFigureSlot) || Kept(base, kWaitingSlot))) {
       for (const uint32_t slot : {kTagSlot, kFigureSlot, kWaitingSlot, kFirstTagSlot, kSecondTagSlot}) Keep(ctx, base, slot, 0);
+      g_known_serial = 0;
       REXLOG_INFO("Extra players: player 3 has left, his figure is nobody's");
     }
     return;
@@ -969,7 +1037,8 @@ void OwnFigure(PPCContext& ctx, uint8_t* base) {
     return;
   }
   if (Target(base, own, "tag data") == tag) return;
-  // The same figure again. Its record is a new one, just read from the toy: from here on that one counts.
+  // The same figure again, and "Save - Attempt Reconnect Tag" has not linked it (or only the object he plays): its record is a new one,
+  // read from the toy, and from here on that one counts.
   const bool playing = PlaysOwn(base);
   if (BelongsTo(ctx, base, own, tag) && (!playing || BelongsTo(ctx, base, Kept(base, kObjectSlot), tag))) {
     REXLOG_INFO("Extra players: player 3's figure is back on the portal, it is saved again");
@@ -1367,6 +1436,7 @@ REX_HOOK_RAW(sub_821E2530) {
   g_third_asked_at = 0;
   g_third_shares = 0;
   g_third_is_awarded = false;
+  g_his_reconnects = false;
   // Before the loop itself: what the path resolver leaves behind is what any op before this one would have left.
   const uint32_t list = ListAt(ctx, base, Word(base, next + 0x20), 0);
   g_players = ThirdEntry(ctx, base, list) ? list : 0;
@@ -1575,6 +1645,7 @@ REX_HOOK_RAW(sub_821D8408) {
   const uint32_t op = ctx.r3.u32, target = Word(base, op + 0x1C), source = Word(base, op + 0x20);
 
   if (const uint32_t tags = FiguresCounted(ctx, base, source)) return WithoutHisFigure(__imp__sub_821D8408, ctx, base, tags);  // 18.
+  if (g_his_reconnects && PathIs(base, source, "connect tag")) Reconnected(base);
 
   if (g_third_is_awarded && PathIs(base, target, "joined data")) {
     g_third_is_awarded = false;
@@ -1710,6 +1781,17 @@ REX_HOOK_RAW(sub_821E2720) {
   const uint32_t op = ctx.r3.u32, path = Word(base, op + 0x1C);
   if (PortalPathIs(base, path, "loaded objects", "changed")) OfferCopy(ctx, base, op);
   if (const uint32_t tags = FiguresCounted(ctx, base, path)) return WithoutHisFigure(__imp__sub_821E2720, ctx, base, tags);  // 18.
+  uint32_t object = 0;
+  if (const uint32_t objects = ReconnectsHis(ctx, base, path, object)) {  // 18.
+    const uint32_t items = Word(base, objects + 0x14), before = Word(base, items + 12);
+    SetWord(base, items + 12, object);
+    SetWord(base, objects + 8, 4);
+    __imp__sub_821E2720(ctx, base);
+    SetWord(base, objects + 8, 3);
+    SetWord(base, items + 12, before);
+    g_his_reconnects = true;
+    return;
+  }
   // The scripts change between character places 0 and 1: they do not see what is loaded into the others.
   if (const uint32_t streams = StartsAt(base, path, "Level Stream Tracking", "level streams loaded");
       streams && RunningMacro(base) == Macro::kPicksPlace) {
