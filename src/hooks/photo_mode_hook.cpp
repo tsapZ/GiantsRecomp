@@ -13,6 +13,7 @@
 //     sub_821937F0, one after the other by sub_821915A8. While the mode is open none goes in.
 //   - The photo camera moves with the first camera that is asked for after a step of the game.
 
+#include "hooks/photo_marks_hook.h"
 #include "hooks/photo_mode_hook.h"
 #include "hooks/photo_walls_hook.h"
 
@@ -102,6 +103,7 @@ void Begin() {
   REXLOG_INFO("Photo mode: the game's time stands still, camera at {} {} {}, {} degrees", g_first.eye.x, g_first.eye.y,
               g_first.eye.z, g_first.fov);
   giantsrecomp::BeginPhotoWalls(g_first);
+  giantsrecomp::BeginPhotoMarks();
 }
 
 void Frame(PPCContext& ctx, uint8_t* base, float near_plane) {
