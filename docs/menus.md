@@ -64,7 +64,7 @@ marks one to take off, Continue takes them off. See [portal.md](portal.md#portal
   Italian), skip logos, skip intro movie, the figure intro ("Short":
   `figure_intro_seconds`).
 - **Extras:** unlock Nightmare mode (`nightmare_from_start`, off; the save isn't changed); invincible (`cheat_no_health_loss`, off; a cheat: achievements don't unlock while it's on).
-- **Portal:** virtual / both / USB / none (`portal_mode`), open menu automatically, show show only my figures.
+- **Portal:** virtual / both / USB / none (`portal_mode`), open menu automatically, show only my figures, *Shared progress* (`portal_shared_progress`, off: all versions of a Skylander have the same level, gold and upgrades; while it is on, don't swap or sync the figure files by hand, restoring a backup in the menu or in Core of Light is safe).
 - **Controls:** the menu buttons, each with a few choices, keyboard and mouse, which player the
   keyboard is.
 - **Keyboard, Controller:** the keyboard's key for each controller button; what each controller

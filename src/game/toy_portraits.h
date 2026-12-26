@@ -13,4 +13,8 @@ namespace giantsrecomp {
 // the menu draws its own symbols. Call once.
 void InstallToyPortraits(const std::filesystem::path& rom_dir);
 
+// The pictures of the game's Soul Gems for the shop page (art keys "soulgem:frame" and "soulgem:<toy id>"), read once on a
+// background thread; asked for when the hub's seller is made, since they lie in the big level archives.
+void LoadSoulGemPictures();
+
 }  // namespace giantsrecomp

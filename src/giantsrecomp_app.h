@@ -352,7 +352,7 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::RegisterPortalMenu(drawer, &app_context(), immediate_drawer());
     // The swap wheel over the Skylander: src/hooks/player_place_hook.cpp tells where it is (Core of Light #280).
     skylanders::UsePlayerPlaces();
-    // Giants writes the gold to the toy only at area changes: lifting the Skylander when the portal menu
+    // Giants writes the gold to the toy up to 30 seconds later: lifting the Skylander when the portal menu
     // opens and putting it back with B lost the gold collected since (Core of Light #99).
     skylanders::KeepSkylanderOnWhileMenuOpen(true);
     // With the Skylander kept on, the game no longer paused by itself: its own pause menu behind the menu.
@@ -410,7 +410,7 @@ class GiantsrecompApp : public rex::ReXApp {
     REXLOG_INFO("Checking {} against the pinned SHA-256", skylanders::xex::Utf8(xex));
     const auto result = skylanders::xex::VerifyXex(xex, SKYLANDERS_XEX_SHA256);
     const auto problem = skylanders::xex::DescribeXexProblem(
-        xex, result, SKYLANDERS_XEX_SHA256, SKYLANDERS_GAME_TITLE);
+        xex, result, SKYLANDERS_XEX_SHA256, SKYLANDERS_GAME_TITLE, skylanders::menu_draw::GermanText());
     if (problem.empty()) {
       REXLOG_INFO("default.xex verified");
       return;
