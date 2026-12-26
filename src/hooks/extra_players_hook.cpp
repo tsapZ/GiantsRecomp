@@ -235,6 +235,9 @@ struct Extra {
   uint32_t load_from = 0;     // the loop at which the load that runs was asked for
   uint32_t load_busy = 0;     // the last loop at which the game loaded anything, or that one
   uint32_t played = 0;        // OwnFigures
+  const char* wait_why = nullptr;  // TellLoadWaits
+  uint32_t wait_from = 0;
+  bool wait_told = false;
   uint32_t offered_at = 0;    // when this one last came in: until then the Skylander before stood in its old place (StartLoad)
   uint32_t on_at = 0, off_told_at = 0;  // TellFigureOff
   int Player() const { return int(index) + 1; }
@@ -1181,6 +1184,18 @@ int32_t FreePlace(uint8_t* base, const Extra& p) {
   return 0;
 }
 
+// A figure that has waited two seconds for its load: what it waits for, once per reason.
+void TellLoadWaits(Extra& p, const char* why, int32_t number) {
+  if (p.wait_why != why) {
+    p.wait_why = why;
+    p.wait_from = g_loops;
+    p.wait_told = false;
+  }
+  if (p.wait_told || g_loops - p.wait_from < 240) return;
+  p.wait_told = true;
+  REXLOG_INFO("Extra players: player {}'s figure waits to load: {} ({})", p.Player(), why, number);
+}
+
 // Asks for the figure's character as "Portal - Load Portal Object NEW" and "Portal - Load Portal Object Stream" do. Differences: the
 // place is ours, a legendary figure loads as the normal one of its kind, and no hat is loaded (both only change its looks).
 void StartLoad(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tag) {
@@ -1204,15 +1219,18 @@ void StartLoad(PPCContext& ctx, uint8_t* base, Extra& p, uint32_t tag) {
   if (Which([&](const Extra& other) {
         return &other != &p && (Kept(base, other, kLoadingSlot) || (other.offered_at && g_loops - other.offered_at < kLeft));
       })) {
-    return;
+    return TellLoadWaits(p, "the other one's figure loads or has just come in", 0);
   }
   // Only while he is on the field and nothing else loads or waits to.
-  if (g_copy || Number(base, live, "entered") != 1 || Count(base, objects) != 3 || Count(base, requests) || Count(base, queue) ||
-      Target(base, streams, "loading level stream") || Word(base, cutscene + 0x20)) {
-    return;
-  }
+  if (g_copy) return TellLoadWaits(p, "a copy is in the portal's list", g_copy_of ? g_copy_of->Player() : 0);
+  if (Number(base, live, "entered") != 1) return TellLoadWaits(p, "his Skylander has not entered", Number(base, live, "entered"));
+  if (Count(base, objects) != 3) return TellLoadWaits(p, "the portal's list has not three", int32_t(Count(base, objects)));
+  if (Count(base, requests)) return TellLoadWaits(p, "the game has requests of its own", int32_t(Count(base, requests)));
+  if (Count(base, queue)) return TellLoadWaits(p, "the streams' queue is not empty", int32_t(Count(base, queue)));
+  if (Target(base, streams, "loading level stream")) return TellLoadWaits(p, "a stream loads", 0);
+  if (Word(base, cutscene + 0x20)) return TellLoadWaits(p, "'Cutscene State' is not 0", int32_t(Word(base, cutscene + 0x20)));
   const int32_t place = FreePlace(base, p);
-  if (!place) return;
+  if (!place) return TellLoadWaits(p, "no place is free", int32_t(g_room));
   if (Number(base, Kept(base, p, kFigureSlot), "load slot") == place) Keep(ctx, base, p, kFigureSlot, 0);
   // "System - Level Stream - Mark Unloaded": the queue takes a character that is listed with this place as loaded already.
   for (uint32_t i = Count(base, loaded); i-- > 0;) {
