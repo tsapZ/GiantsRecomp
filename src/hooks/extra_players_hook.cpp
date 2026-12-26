@@ -71,7 +71,8 @@
 // 17. Room for a figure of his own. The game makes two places for characters when it starts. With the setting on it makes four,
 //     and one more for a hat.
 // 18. A figure of his own. While players 1 and 2 have theirs on the portal, the first Skylander there that belongs to nobody is
-//     player 3's. The five scripts that count figures against two players do not see it; the save script does, it reads and
+//     player 3's, after three seconds and not while one of them has to change: a new figure of theirs may stand beside the old one for
+//     a moment. The five scripts that count figures against two players do not see it; the save script does, it reads and
 //     writes that toy as every other. It is loaded with the game's own queue: an entry in "load requests", which "Portal - Manage
 //     Load Queue" works off, into character place 3, or 2 when he plays the one in 3: so he can change the figure as
 //     well. The loaded character enters its own description into our loaded object, which then is what his copies are made
@@ -100,6 +101,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
+#include "game/portal_prompt_watch.h"
 #include "script_objects.h"
 
 REXCVAR_DEFINE_BOOL(extra_players, false, "Gameplay",
@@ -200,6 +202,9 @@ constexpr uint32_t kObjectSlot = 20;  // his loaded object, also when "Unjoin" h
 constexpr uint32_t kTagSlot = 24;     // his figure's "Portal - Tag Data"; counted, or a new figure's could lie at the same address
 constexpr uint32_t kFigureSlot = 28;  // the loaded object of that figure, complete: his copies are made from it
 constexpr uint32_t kLoadingSlot = 32; // the same while it loads
+constexpr uint32_t kFirstTagSlot = 36;   // the records of player 1's and 2's figures when player 3's became his
+constexpr uint32_t kSecondTagSlot = 40;
+constexpr uint32_t kWaitingSlot = 44;    // a third figure's record, before it is player 3's
 bool g_room = false;                  // the game has four places for characters
 uint32_t g_loops = 0;                 // the players' loops so far, two a frame: the measure of time that stands still with the scripts
 
@@ -702,34 +707,113 @@ bool BelongsTo(PPCContext& ctx, uint8_t* base, uint32_t object, uint32_t tag) {
          SetTarget(ctx, base, Target(base, info, "minion additional info"), "tag data", tag);
 }
 
+// Two records of one toy, by the two numbers the game compares ("Save - Attempt Reconnect Tag" ops 5 and 6). Two files of one toy too.
+bool SameToy(uint8_t* base, uint32_t a, uint32_t b) {
+  const int32_t serial = Number(base, a, "toy serial");
+  return serial != 0 && serial != -1 && serial == Number(base, b, "toy serial") && Number(base, a, "toy id") == Number(base, b, "toy id");
+}
+
+// Whether a figure on the portal is one of the portal's own three: player 1's, player 2's or the item. Not his own waiting object.
+bool IsTaken(uint8_t* base, uint32_t tag) {
+  const uint32_t objects = PortalList(base, "loaded objects");
+  if (!objects) return true;
+  for (uint32_t i = 0; i < Count(base, objects); ++i) {
+    const uint32_t object = Item(base, objects, i), other = Target(base, object, "tag data");
+    if (object != g_copy && other && (other == tag || SameToy(base, other, tag))) return true;
+  }
+  return false;
+}
+
+// Players 1 and 2 play, and the records of their figures are among `tags`.
+bool BothHaveTheirs(uint8_t* base, uint32_t tags) {
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t entry = Item(base, g_players, i);
+    if (Number(base, entry, "playing") != 1) return false;
+    if (!Contains(base, tags, Target(base, Target(base, entry, "loaded data"), "tag data"))) return false;
+  }
+  return true;
+}
+
+// Whether a new figure may be meant for player 1 or 2: one of them is defeated ("respawning", set when the falling is over, or no
+// health), or the portal screen is up (portal_prompt_watch.cpp, the state's name in the game's portal script).
+bool OthersMayChange(uint8_t* base) {
+  if (giantsrecomp::PortalPromptActive()) return true;
+  for (uint32_t i = 0; i < 2; ++i) {
+    const uint32_t entry = Item(base, g_players, i), health = Target(base, entry, "hp");
+    if (Number(base, entry, "respawning") == 1 || (Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) <= 0)) return true;
+  }
+  return false;
+}
+
+// In the players' loops, 120 a second at 60 frames. Three seconds is long enough to put a new figure beside the old one and take the
+// old one off; five more, and it is surely player 3's.
+constexpr uint32_t kWait = 360, kUnsure = 600;
+uint32_t g_waits_since = 0;   // the loop at which the figure in kWaitingSlot was first seen
+uint32_t g_claimed_at = 0;    // the loop at which his figure became his
+bool g_drop_load = false;     // the character that loads is of a figure that is not his any more
+bool g_copies_again = false;  // the figure he plays is not his any more: he takes player 1's Skylander again
+
+void Claim(PPCContext& ctx, uint8_t* base, uint32_t tag) {
+  Keep(ctx, base, kTagSlot, tag);
+  Keep(ctx, base, kWaitingSlot, 0);
+  for (uint32_t i = 0; i < 2; ++i) {
+    Keep(ctx, base, i ? kSecondTagSlot : kFirstTagSlot, Target(base, Target(base, Item(base, g_players, i), "loaded data"), "tag data"));
+  }
+  g_claimed_at = g_loops;
+  REXLOG_INFO("Extra players: figure {} on the portal is player 3's", Number(base, tag, "toy id"));
+}
+
+// The figure of player 1 or 2 went off right after a third one became player 3's: the third was their new one, put on before the old
+// one was off. It is theirs, the portal's scripts see it again at once. What player 3 plays gets player 1's record from before: if that
+// figure is still on, he earns for it as a copy does, else for a record that is no longer in the save script's list and is never
+// written, as with every figure that was taken off. Then he comes in again as a copy.
+void GiveBack(PPCContext& ctx, uint8_t* base, uint32_t tag) {
+  const uint32_t live = Kept(base, kObjectSlot);
+  if (Target(base, live, "tag data") == tag) {
+    BelongsTo(ctx, base, live, Kept(base, kFirstTagSlot));
+    g_copies_again = true;
+  }
+  g_drop_load = Kept(base, kLoadingSlot) != 0;
+  Keep(ctx, base, kFigureSlot, 0);
+  Keep(ctx, base, kTagSlot, 0);
+  REXLOG_INFO("Extra players: figure {} was not meant for player 3, another player's went off: he gives it back", Number(base, tag, "toy id"));
+}
+
 // Looks which figure is player 3's, `tags` being "portal save control.tag data", one record for each figure on the portal. Not
-// while player 1's or 2's is missing there: then the next one is theirs.
+// while player 1's or 2's is missing there or may be changed: then the next one is theirs.
 void ClaimFigure(PPCContext& ctx, uint8_t* base, uint32_t tags) {
   if (const uint32_t tag = Kept(base, kTagSlot)) {
-    if (Contains(base, tags, tag)) return;
+    if (Contains(base, tags, tag)) {
+      if (g_loops - g_claimed_at < kUnsure &&
+          (!Contains(base, tags, Kept(base, kFirstTagSlot)) || !Contains(base, tags, Kept(base, kSecondTagSlot)))) {
+        GiveBack(ctx, base, tag);
+      }
+      return;
+    }
     REXLOG_INFO("Extra players: player 3's figure {} is off the portal; he plays on, and nothing is saved until it is back",
                 Number(base, tag, "toy id"));
     Keep(ctx, base, kTagSlot, 0);
   }
   if (!g_third_controller || !g_players || !g_room) return;
-  for (uint32_t i = 0; i < 2; ++i) {
-    const uint32_t entry = Item(base, g_players, i);
-    const uint32_t tag = Target(base, Target(base, entry, "loaded data"), "tag data");
-    if (Number(base, entry, "playing") != 1 || !Contains(base, tags, tag)) return;
-  }
-  const uint32_t objects = PortalList(base, "loaded objects");
-  for (uint32_t i = 0; objects && i < Count(base, tags); ++i) {
-    // "toy load hint" is the last that the save script sets from a figure's first block, "is item" just before.
+  uint32_t found = 0;
+  const bool ready = BothHaveTheirs(base, tags) && !OthersMayChange(base);
+  for (uint32_t i = 0; ready && !found && i < Count(base, tags); ++i) {
+    // "toy load hint" is the last that the save script sets from a figure's first block, "is item" just before. "error state": the
+    // game could not read or write it (1, 2) or found another toy's data on it (10).
     const uint32_t tag = Item(base, tags, i);
     if (Number(base, tag, "is item") != 0 || Number(base, tag, "toy serial") == 0 || !Target(base, tag, "toy load hint")) continue;
-    bool taken = false;
-    for (uint32_t k = 0; k < Count(base, objects); ++k) taken = taken || Target(base, Item(base, objects, k), "tag data") == tag;
-    if (taken) continue;
-    Keep(ctx, base, kTagSlot, tag);
-    REXLOG_INFO("Extra players: figure {} on the portal is player 3's", Number(base, tag, "toy id"));
-    return;
+    if (Number(base, tag, "error state") <= 0 && !IsTaken(base, tag)) found = tag;
   }
+  if (found != Kept(base, kWaitingSlot)) {
+    Keep(ctx, base, kWaitingSlot, found);
+    g_waits_since = g_loops;
+    REXLOG_INFO("Extra players: {}", found ? "a third figure is on the portal, it waits" : "no third figure waits for player 3 any more");
+  }
+  if (found && g_loops - g_waits_since >= kWait) Claim(ctx, base, found);
 }
+
+// His figure, or the one that may become his: neither is counted against two players.
+bool IsHisFigure(uint8_t* base, uint32_t tag) { return tag && (tag == Kept(base, kTagSlot) || tag == Kept(base, kWaitingSlot)); }
 
 // The list of figures when a path leads to it from one of the scripts that count them and player 3's is in it, else 0.
 uint32_t FiguresCounted(PPCContext& ctx, uint8_t* base, uint32_t path) {
@@ -737,13 +821,12 @@ uint32_t FiguresCounted(PPCContext& ctx, uint8_t* base, uint32_t path) {
   const uint32_t tags = StartsAt(base, path, "portal save control", "tag data");
   if (!tags || RunningMacro(base) != Macro::kCountsFigures) return 0;
   ClaimFigure(ctx, base, tags);
-  return Contains(base, tags, Kept(base, kTagSlot)) ? tags : 0;
+  return Contains(base, tags, Kept(base, kTagSlot)) || Contains(base, tags, Kept(base, kWaitingSlot)) ? tags : 0;
 }
 
 // Runs an op with player 3's figure left out of that list.
 void WithoutHisFigure(GuestFunction function, PPCContext& ctx, uint8_t* base, uint32_t tags) {
-  const uint32_t tag = Kept(base, kTagSlot);
-  const Without his(base, tags, [&](uint32_t item) { return item == tag; });
+  const Without his(base, tags, [&](uint32_t item) { return IsHisFigure(base, item); });
   function(ctx, base);
 }
 
@@ -820,6 +903,7 @@ void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
   }
   if (!good) return GiveUpLoad(ctx, base, "a field is not as expected");
   g_load_from = g_loops;
+  g_drop_load = false;
   REXLOG_INFO("Extra players: player 3's figure {} loads into character place {}", id, place);
 }
 
@@ -843,6 +927,11 @@ void WatchLoad(PPCContext& ctx, uint8_t* base) {
   const uint32_t tag = Target(base, object, "tag data"), info = Target(base, object, "object info");
   // "Portal - Define Minion" takes the request away in its op 55 already and has written the description by op 113.
   if ((!Target(base, info, "spawned object") || !Target(base, info, "minion additional info")) && g_loops - g_load_from <= kTooLong) return;
+  if (g_drop_load) {  // given back meanwhile: the character is there, but the figure's record is another player's now
+    g_drop_load = false;
+    Keep(ctx, base, kLoadingSlot, 0);
+    return;
+  }
   if (!tag || !info || Number(base, info, "type") != 0 || !Target(base, info, "spawned object") || !BelongsTo(ctx, base, object, tag)) {
     return GiveUpLoad(ctx, base, "its character has no description");
   }
@@ -859,19 +948,18 @@ void OwnFigure(PPCContext& ctx, uint8_t* base) {
   static uint32_t played = 0;
   if (g_third_controller) played = g_loops;
   if (g_loops % 8 || !g_room) return;
+  const uint32_t tags = SetList(base, Field(base, Find(base, g_save_control), "tag data"));
+  if (g_third_controller && tags) ClaimFigure(ctx, base, tags);  // while his character loads too: the figure may go back
   if (Kept(base, kLoadingSlot)) return WatchLoad(ctx, base);
   if (!g_third_controller) {
     // He has left: the figure is one too many for the game again, as it is without him.
-    if (g_loops - played > 240 && (Kept(base, kTagSlot) || Kept(base, kFigureSlot))) {
-      Keep(ctx, base, kTagSlot, 0);
-      Keep(ctx, base, kFigureSlot, 0);
+    if (g_loops - played > 240 && (Kept(base, kTagSlot) || Kept(base, kFigureSlot) || Kept(base, kWaitingSlot))) {
+      for (const uint32_t slot : {kTagSlot, kFigureSlot, kWaitingSlot, kFirstTagSlot, kSecondTagSlot}) Keep(ctx, base, slot, 0);
       REXLOG_INFO("Extra players: player 3 has left, his figure is nobody's");
     }
     return;
   }
-  const uint32_t tags = SetList(base, Field(base, Find(base, g_save_control), "tag data"));
   if (!tags) return;
-  ClaimFigure(ctx, base, tags);
   const uint32_t tag = Kept(base, kTagSlot), own = Kept(base, kFigureSlot);
   if (!tag || Number(base, tag, "initial load complete") != 1) return;
   const int32_t serial = Number(base, tag, "toy serial");
@@ -888,10 +976,10 @@ void OwnFigure(PPCContext& ctx, uint8_t* base) {
   }
 }
 
-// His own figure is loaded and he still plays another. A scene comes to its end first.
+// His own figure is loaded and he still plays another, or he gave back the one he plays. A scene comes to its end first.
 bool ChangesFigure(uint8_t* base) {
   const uint32_t cutscene = Find(base, g_cutscene);
-  return Target(base, Kept(base, kFigureSlot), "object info") && !PlaysOwn(base) &&
+  return (g_copies_again || (Target(base, Kept(base, kFigureSlot), "object info") && !PlaysOwn(base))) &&
          Number(base, Kept(base, kObjectSlot), "entered") == 1 && cutscene && !Word(base, cutscene + 0x20);
 }
 
@@ -1067,6 +1155,7 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
     return;
   }
   g_copy = copy;
+  g_copies_again = false;
   Keep(ctx, base, kObjectSlot, copy);
   REXLOG_INFO("Extra players: player 3 gets a copy {:08X} of {} loaded object {:08X}", copy,
               source == Kept(base, kFigureSlot) ? "his own" : "player 1's", source);
