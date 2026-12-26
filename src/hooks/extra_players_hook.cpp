@@ -1588,13 +1588,15 @@ void PlaceSprite(uint8_t* base, uint32_t sprite, int32_t x, int32_t y) {
 // are left alone, and player 3 stands in the middle as ever.
 void PlacePanels(uint8_t* base) {
   constexpr uint32_t kBoth = 0xFF00, kLeft = 0x6600, kMiddle = 0x7700, kWhole = 0x42C80000, kSmall = 0x42A00000;  // 100 and 80 as floats
-  constexpr int32_t kApart = 198, kItemUp = -84;
+  constexpr int32_t kApart = 198, kItemUp = -84, kItemUpWhole = -104;  // above panels of 80 and of 100 percent
   const auto panel = [&](uint32_t i) {
     const uint32_t container = Target(base, Item(base, g_players, i), "hud main container");
     return Is(base, container, kSprite) ? container : 0;
   };
   const bool row = Number(base, Item(base, g_players, 3), "playing") == 1 && panel(3);
+  const bool third = !row && Number(base, Item(base, g_players, 2), "playing") == 1 && panel(2);
   static bool was_row = false;
+  static int32_t was_up = 0;
   for (uint32_t i = 0; i < Count(base, g_players); ++i) {
     const uint32_t container = panel(i);
     if (!container) continue;
@@ -1609,14 +1611,16 @@ void PlacePanels(uint8_t* base) {
     }
     if (row || was_row) PlaceSprite(base, container, row ? kApart * int32_t(i - 1) : 0, 0);
   }
-  // "Portal - Activate/Deactivate Item" (ops 100 to 115) puts the item's circle, 88 by 88, into the middle of the same line. A new item is a
-  // new circle at 0.
-  if (row || was_row) {
+  // "Portal - Activate/Deactivate Item" (ops 100 to 115) puts the item's circle, 88 by 88, into the middle of the same line: where player 3's
+  // panel is. So it stands above the panels from the third player on, as in Spyro's Adventure. A new item is a new circle at 0.
+  const int32_t up = row ? kItemUp : third ? kItemUpWhole : 0;
+  if (up || was_up) {
     const uint32_t reference = Find(base, g_portal_control);
     const uint32_t control = reference ? Target(base, Word(base, reference + 0x1C), "item control data") : 0;
     const uint32_t circle = Target(base, control, "item main container");
-    if (Is(base, circle, kSprite)) PlaceSprite(base, circle, 0, row ? kItemUp : 0);
+    if (Is(base, circle, kSprite)) PlaceSprite(base, circle, 0, up);
   }
+  was_up = up;
   if (row != was_row) REXLOG_INFO("Extra players: the panels {}", row ? "stand in one row" : "are in their old places again");
   was_row = row;
 }
