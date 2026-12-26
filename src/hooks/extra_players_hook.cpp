@@ -1255,6 +1255,8 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   if (!ListOf(base, objects, "Portal Loaded Data")) return;
   const uint32_t count = Count(base, objects);
   if (g_copy && (count != 4 || Item(base, objects, 3) != g_copy)) g_copy = 0;  // another level's list
+  static uint32_t failed_at = 0;
+  if (failed_at && g_loops - failed_at < 1200) return;  // ten seconds, below
   // He left before he came in. "Portal - Enter Object" (ops 67 to 74) gives an object whose owner does not play to player 2, whose gold
   // and experience would go to player 3's figure from then on. So it goes out of the list before that script looks for objects that
   // changed. Asked of the entry itself: "Unjoin" (op 49) clears "playing" between two of the players' loops. The object is not in the
@@ -1300,10 +1302,9 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   NotAroundHimself(base);
   if (!Target(base, third, "minion")) DropCameraTarget(ctx, base);
   const uint32_t copy = Grow(ctx, base, objects);
-  if (!copy) return;
   // The object info has the actor to clone ("spawned object", not player 1's own actor) and the Skylander's data, the tag
   // data the figure's: both players play the same figure.
-  bool good = true;
+  bool good = copy != 0;
   for (const std::string_view name : {"object info", "tag data", "load string base", "load stream base", "load stream"}) {
     const uint32_t field = Field(base, copy, name);
     good = good && Is(base, field, kReference);
@@ -1316,8 +1317,9 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   good = good && SetNumber(base, copy, "owner", 2) && SetNumber(base, copy, "no entry", 0) &&
          SetNumber(base, copy, "entered", 0) && SetNumber(base, copy, "changed", 1);
   if (!good) {
-    Call(sub_82259330, ctx, base, objects, 3);
-    g_players = g_third_controller = 0;
+    // The players' list still has its three entries: g_players stays, or the scripts' "last" would mean player 3 until the next loop (2.).
+    if (Count(base, objects) > 3) Call(sub_82259330, ctx, base, objects, 3);
+    failed_at = g_loops;
     REXLOG_WARN("Extra players: the loaded object {:08X} could not be copied", source);
     return;
   }
