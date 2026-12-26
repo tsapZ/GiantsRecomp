@@ -12,7 +12,8 @@
 // its figure's folder, "467_Void" for Enigma, and is referenced from everywhere (about 100 times; its parts and the
 // folder's templates 9 at most). Found 2026-12-16 with a push of three units into each place that moved with him.
 //
-// Reads only, and only while the wheel or the small preview is on.
+// Reads only. The place goes to the photo mode too, which stays around him (photo_walls_hook.cpp); the rest only while the wheel
+// or the small preview is on.
 
 #include <cmath>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <rex/memory/utils.h>
 #include <rex/ppc/context.h>
 
+#include "hooks/photo_walls_hook.h"
 #include "hooks/seller_hook.h"
 #include "portal_rex/player_places.h"
 
@@ -84,11 +86,12 @@ extern "C" void __imp__sub_821C7558(PPCContext& __restrict ctx, uint8_t* base);
 REX_HOOK_RAW(sub_821C7558) {
   const uint32_t object = ctx.r3.u32;
   // The count first: one load for the hundreds of objects that aren't the Skylander.
-  if (HeapPointer(object) && (Load32(base, object + kReferences) & 0xFFFF) >= kFewestReferences &&
-      skylanders::PlayerPlacesWanted()) {
+  if (HeapPointer(object) && (Load32(base, object + kReferences) & 0xFFFF) >= kFewestReferences) {
     if (const std::string_view name = FigureName(base, object); !name.empty()) {
-      skylanders::NoteFigurePlace(name, LoadFloat(base, object + kPlace),
-                                  LoadFloat(base, object + kPlace + 4) + kOverHead, LoadFloat(base, object + kPlace + 8));
+      const float x = LoadFloat(base, object + kPlace), y = LoadFloat(base, object + kPlace + 4),
+                  z = LoadFloat(base, object + kPlace + 8);
+      giantsrecomp::NotePhotoFigure(object, x, y, z);
+      if (skylanders::PlayerPlacesWanted()) skylanders::NoteFigurePlace(name, x, y + kOverHead, z);
     }
   }
   // The shop character in the hub (seller_hook.cpp): his script runs in this call.
