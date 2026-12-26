@@ -994,6 +994,17 @@ void OfferCopy(PPCContext& ctx, uint8_t* base, uint32_t op) {
   if (!ListOf(base, objects, "Portal Loaded Data")) return;
   const uint32_t count = Count(base, objects);
   if (g_copy && (count != 4 || Item(base, objects, 3) != g_copy)) g_copy = 0;  // another level's list
+  // He left before he came in. "Portal - Enter Object" (ops 67 to 74) gives an object whose owner does not play to player 2, whose gold
+  // and experience would go to player 3's figure from then on. So it goes out of the list before that script looks for objects that
+  // changed. Asked of the entry itself: "Unjoin" (op 49) clears "playing" between two of the players' loops. The object is not in the
+  // field (its "entered" is 0), and the list's own resize lets it go. kObjectSlot stays: "Exit Object" may still have to know him.
+  if (g_copy && Number(base, g_copy, "entered") != 1 && Number(base, third, "playing") != 1) {
+    SetNumber(base, g_copy, "changed", 0);
+    Call(sub_82259330, ctx, base, objects, 3);
+    REXLOG_INFO("Extra players: player 3 left before {:08X} has entered, it is taken back", g_copy);
+    g_copy = 0;
+    return;
+  }
   if (g_copy) {
     // On the field: out of the portal's list. Player 3's "loaded data" keeps the struct.
     if (Number(base, g_copy, "entered") != 1 || Number(base, g_copy, "changed") != 0) return;
