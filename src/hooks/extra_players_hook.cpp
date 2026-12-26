@@ -1065,11 +1065,9 @@ void KeepRecord(uint8_t* base) {
     SetWord(base, stored + 0x20, Word(base, live + 0x20));
   }
   // "Activate/Deactivate Minion" writes the figure's number (op 347) and finds the record with it in the same turn (op 349).
-  if (Number(base, object, "entered") != 1) return;
-  // With a figure of his own the number is right, but not when that one falls: he comes in again without taking it off the portal.
-  const uint32_t health = PlaysOwn(base) ? Target(base, Item(base, g_players, 2), "hp") : 0;
-  const bool stands = Is(base, health, kNumber) && int32_t(Word(base, health + 0x20)) > 0;
-  SetNumber(base, Field(base, object, "tag"), "rfid", stands ? Number(base, Target(base, object, "tag data"), "toy serial") : kNoFigure);
+  // His own figure too: "Kill Minion" (op 36) puts this number on the list of defeated figures that have to come off the portal, in
+  // the frame he falls, but he comes in again with it. While he plays, saves go by "tag data", not by this number.
+  if (Number(base, object, "entered") == 1) SetNumber(base, Field(base, object, "tag"), "rfid", kNoFigure);
 }
 
 // ---- 14. and 15. The camera and his leash -----------------------------------------------------------------------------------
