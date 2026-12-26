@@ -370,7 +370,7 @@ bool PortalControlPathIs(uint8_t* base, uint32_t path, std::string_view list) {
 // the macro (sub_821C4738) puts that one back. A macro's name is at +8. So any op's hook can ask in which macro the op stands.
 constexpr uint32_t kRunningMacro = 0x826AE584, kMacroBefore = 0x34;
 
-enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures, kSharesExperience, kAwardsExperience, kReconnects };
+enum class Macro : uint8_t { kOther, kPicksPlace, kCountsFigures, kSharesExperience, kAwardsExperience, kReconnects, kAccolades };
 struct MacroName {
   std::string_view name;
   Macro macro;
@@ -390,6 +390,7 @@ constexpr MacroName kMacros[] = {
     {"XP Balls - Distibute Evenly in Co-Op", Macro::kSharesExperience},  // the game's own spelling
     {"Game - Award Experience", Macro::kAwardsExperience},
     {"Save - Attempt Reconnect Tag", Macro::kReconnects},
+    {"Minion - Accolades - Accolade Progress For All Players Playing", Macro::kAccolades},
 };
 
 // Asked for some of the ops only. Each macro's name is compared once: kept by the macro's address and its name's, as a level's macros
@@ -712,6 +713,15 @@ bool EarnsForHimself(uint8_t* base) {
   const auto played = [&](uint32_t i) { return Target(base, Target(base, Item(base, g_players, i), "loaded data"), "object info"); };
   const uint32_t info = played(2);
   return g_third_controller && info && info != played(0);
+}
+
+// Whether player 3's figure gets accolades of its own. "Accolade Progress For All Players Playing" (op 6) goes through all entries and
+// counts for each one's "minion description": a copy's is player 1's own ("minion additional info" of the same "object info"), and player 1's
+// toy would get everything twice. Without a description the macro behind it looks for a player itself.
+bool HasOwnAccolades(uint8_t* base) {
+  const auto figure = [&](uint32_t i) { return Target(base, Item(base, g_players, i), "minion description"); };
+  const uint32_t own = figure(2), first = figure(0);
+  return own && own != first && Target(base, own, "tag data") != Target(base, first, "tag data");
 }
 
 // Everything of a loaded figure that says which toy it is: experience, gold and the rest are read from and written to it. All of
@@ -1851,8 +1861,16 @@ REX_HOOK_RAW(sub_821D5468) {
   if (const uint32_t tags = On() && g_players ? FiguresCounted(ctx, base, Word(base, ctx.r3.u32 + 0x20)) : 0) {
     return WithoutHisFigure(__imp__sub_821D5468, ctx, base, tags);  // 18.
   }
-  const uint32_t object = On() && g_players ? Kept(base, kObjectSlot) : 0;
-  const uint32_t path = object ? Word(base, ctx.r3.u32 + 0x20) : 0;
+  const uint32_t path = On() && g_players ? Word(base, ctx.r3.u32 + 0x20) : 0;
+  // Accolades: the loop goes through players 1 and 2 only. It makes its copy of the list before the first turn, as above.
+  if (path && RunningMacro(base) == Macro::kAccolades && PortalControlPathIs(base, path, "player joined data") &&
+      Count(base, g_players) == 3 && ListAt(ctx, base, path, 0) == g_players && !HasOwnAccolades(base)) {
+    SetWord(base, g_players + 8, 2);
+    __imp__sub_821D5468(ctx, base);
+    SetWord(base, g_players + 8, 3);
+    return;
+  }
+  const uint32_t object = path ? Kept(base, kObjectSlot) : 0;
   if (!object || !PortalControlPathIs(base, path, "loaded objects") || Number(base, object, "entered") != 1) {
     return __imp__sub_821D5468(ctx, base);
   }
