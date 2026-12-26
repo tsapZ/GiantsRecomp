@@ -786,6 +786,8 @@ bool g_drop_load = false;     // the character that loads is of a figure that is
 bool g_copies_again = false;  // the figure he plays is not his any more: he takes player 1's Skylander again
 int32_t g_known_serial = 0;   // the figure that was surely his and is off the portal, 0: none
 int32_t g_known_id = 0;
+int32_t g_failed_toy = 0;     // the serial number of a figure that could not be loaded, and how often: three times, then only when put on anew
+uint32_t g_failed_times = 0;
 bool g_portal_gone = false;   // it went together with player 1's and 2's: the portal itself was away
 bool g_others_there = false;  // players 1 and 2 had theirs on the portal when his was last seen there
 
@@ -797,6 +799,7 @@ void Claim(PPCContext& ctx, uint8_t* base, uint32_t tag) {
     Keep(ctx, base, i ? kSecondTagSlot : kFirstTagSlot, Target(base, Target(base, Item(base, g_players, i), "loaded data"), "tag data"));
   }
   g_claimed_at = g_loops;
+  g_failed_times = 0;
   REXLOG_INFO("Extra players: figure {} on the portal is player 3's", Number(base, tag, "toy id"));
 }
 
@@ -923,8 +926,7 @@ void Reconnected(uint8_t* base) {
 }
 
 uint32_t g_load_from = 0;     // the loop at which the load that runs was asked for
-int32_t g_failed_toy = 0;     // the serial number of a figure that could not be loaded, and how often: three times, then no more
-uint32_t g_failed_times = 0;
+uint32_t g_load_busy = 0;     // the last loop at which the game loaded anything, or that one
 
 // "Portal - Manage Load Queue" runs once a frame while it is in this set. The game puts it there with each request ("Portal - Load
 // Portal Object Stream" op 34) and takes it out with the last one, or at a level change: so it is put there again as long as we wait.
@@ -994,22 +996,28 @@ void StartLoad(PPCContext& ctx, uint8_t* base, uint32_t tag) {
     if (!good) Call(sub_82259330, ctx, base, requests, 0);
   }
   if (!good) return GiveUpLoad(ctx, base, "a field is not as expected");
-  g_load_from = g_loops;
+  g_load_from = g_load_busy = g_loops;
   g_drop_load = false;
   REXLOG_INFO("Extra players: player 3's figure {} loads into character place {}", id, place);
 }
 
 void WatchLoad(PPCContext& ctx, uint8_t* base) {
-  constexpr uint32_t kTooLong = 7200;  // a minute at 60 frames
+  // Ten seconds at 60 frames in which the game loads nothing at all: what was asked for does not come any more. A level change can take the
+  // stream away, or the character's script did not find our object. A load that was seen took 24 loops. No limit while something
+  // loads: a stream that never ends holds up the game's own loads as well, and is not ours to stop.
+  constexpr uint32_t kTooLong = 1200;
   const uint32_t object = Kept(base, kLoadingSlot), requests = PortalList(base, "load requests"), streams = Find(base, g_streams);
   if (!requests || !streams) return;
+  if (Target(base, streams, "loading level stream") || Count(base, SetList(base, Field(base, streams, "level stream queue")))) {
+    g_load_busy = g_loops;
+  }
+  const bool over = g_loops - g_load_busy > kTooLong;
   for (uint32_t i = 0; i < Count(base, requests); ++i) {
     if (Target(base, Item(base, requests, i), "loaded data") != object) continue;
     RunLoadQueue(ctx, base);
     // Players 1 and 2 wait behind this request. Never taken out while its character still loads: that one enters itself into the
     // object of the first request, whosever that is then.
-    if (g_loops - g_load_from > kTooLong && !Target(base, streams, "loading level stream") &&
-        !Count(base, SetList(base, Field(base, streams, "level stream queue")))) {
+    if (over) {
       Call(sub_822593D0, ctx, base, requests, i);
       GiveUpLoad(ctx, base, "its character did not come");
     }
@@ -1018,7 +1026,7 @@ void WatchLoad(PPCContext& ctx, uint8_t* base) {
   // The queue is done with it. The rest as in "Portal Control - Magic Moment - 3 - Action - Display Minion On Portal" (ops 5, 6, 130).
   const uint32_t tag = Target(base, object, "tag data"), info = Target(base, object, "object info");
   // "Portal - Define Minion" takes the request away in its op 55 already and has written the description by op 113.
-  if ((!Target(base, info, "spawned object") || !Target(base, info, "minion additional info")) && g_loops - g_load_from <= kTooLong) return;
+  if ((!Target(base, info, "spawned object") || !Target(base, info, "minion additional info")) && !over) return;
   if (g_drop_load) {  // given back meanwhile: the character is there, but the figure's record is another player's now
     g_drop_load = false;
     Keep(ctx, base, kLoadingSlot, 0);
