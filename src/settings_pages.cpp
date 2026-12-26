@@ -305,8 +305,8 @@ SettingsPage FrameRatePage() {
   // and 143.9 FPS on the title screen with 60 and 144). Walking speed and the intro's pace stay
   // the same at 144 FPS; only loading screens finish sooner. docs/STATUS.md, 2026-10-20. Above 120
   // the physics ran faster until PhysicsStepMinimumHook (Core of Light #226, 2026-12-14; the list
-  // stopped at 144 from 2026-12-11). It now ends at 165, the most this PC reaches in the hub (walks
-  // measured there); 200 and 240 wait for a player's test on a faster PC.
+  // stopped at 144 from 2026-12-11). Walks were
+  // measured up to 165, a player played 240 on a faster PC and found it as fast as 60 (Giants #41, 2026-12-26).
   page.settings.push_back(
       {"frame_rate_limit", "Frame rate limit", "Bildraten-Limit",
        "How many pictures a second the game shows at most: more looks smoother. The game was made for 30 and keeps "
@@ -321,7 +321,9 @@ SettingsPage FrameRatePage() {
         {"60", "60", "60"},
         {"120", "120", "120"},
         {"144", "144", "144"},
-        {"165", "165", "165"}}});
+        {"165", "165", "165"},
+        {"200", "200", "200"},
+        {"240", "240", "240"}}});
   page.settings.push_back({"vsync", "VSync", "VSync",
                            "Keeps the picture from tearing.\n"
                            "On: the picture never splits in two when the camera moves.\n"
