@@ -831,6 +831,8 @@ void WatchLoad(PPCContext& ctx, uint8_t* base) {
   }
   // The queue is done with it. The rest as in "Portal Control - Magic Moment - 3 - Action - Display Minion On Portal" (ops 5, 6, 130).
   const uint32_t tag = Target(base, object, "tag data"), info = Target(base, object, "object info");
+  // "Portal - Define Minion" takes the request away in its op 55 already and has written the description by op 113.
+  if ((!Target(base, info, "spawned object") || !Target(base, info, "minion additional info")) && g_loops - g_load_from <= kTooLong) return;
   if (!tag || !info || Number(base, info, "type") != 0 || !Target(base, info, "spawned object") || !BelongsTo(ctx, base, object, tag)) {
     return GiveUpLoad(ctx, base, "its character has no description");
   }
