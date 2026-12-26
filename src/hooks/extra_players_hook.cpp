@@ -1373,8 +1373,9 @@ void AimCamera(PPCContext& ctx, uint8_t* base) {
   const uint32_t own = Target(base, third, "minion"), other = Target(base, Item(base, g_players, 0), "minion");
   const uint32_t follows = Target(base, camera, "target loc");
   // His Skylander went with its character: the picture stays with player 1 until he is back, not at the place where he stood.
-  if (g_third_controller && !own && !follows && other && Target(base, camera, "cam target")) {
-    Call(sub_82187250, ctx, base, Field(base, camera, "target loc") + 0x1C, other);
+  const uint32_t aim = Field(base, camera, "target loc");
+  if (g_third_controller && !own && !follows && other && aim && Target(base, camera, "cam target")) {
+    Call(sub_82187250, ctx, base, aim + 0x1C, other);
   }
   if (!g_third_controller || !own || !other || !follows) return;
   // A scene, an arena or another level: the leash's macro no longer runs, so it does not free him either.
