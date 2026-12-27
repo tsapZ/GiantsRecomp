@@ -23,6 +23,11 @@
 // language. The box itself ("UI - Theatrical Report - Soul Gem - Create") takes that Skylander's own name, "108_Toy_Name",
 // as its second line. That text is there once for the whole game (the HUD, the collection), so it is the joiner's only from
 // the pickup until the box has gone (GemBoxComes, GemBoxShows).
+// The box's own line is "UI TR Soul Gem Found", and the gem beside it leaves room for about 28 letters: the German one, "Du hast
+// einen Seelenstein gefunden!" with 35, runs under the gem, in the original game too (a picture of 2026-12-27). CU_New_SoulGem
+// begins with a shorter one there ("Seelenstein gefunden!"), so a line that is too long gets that sentence, random Soul Gems or
+// not (FitLine). The loader only puts a pointer into the language's text block into the object, it frees nothing (read in
+// sub_821DA218), so ours can stand there as the names do.
 // The question after it ("Would you like to preview Pop Fizz?") stays as it is: its movie is that one's, and
 // so is the power the save gets. With nobody left to join, or the switch off, the game's texts are back.
 //
@@ -140,6 +145,9 @@ constexpr int kFirstToy = 100, kToys = 16;  // Jet-Vac to Fright Rider, the toy 
 std::mutex g_mutex;
 Text g_found;                       // CU_New_SoulGem
 Text g_short;                       // CU_New_YouFoundSoulGem_PreNari
+Text g_line;                        // UI TR Soul Gem Found, the box's first line
+bool g_line_new = false;            // FitLine has to look at the texts
+uint32_t g_sentence = 0;            // the shorter sentence in our memory, 0: the game's fits
 std::array<Text, kToys> g_upgrade;  // <toy id>_<model>_Upgrade
 std::array<Text, kToys> g_own_name;  // <toy id>_Toy_Name
 
@@ -157,6 +165,8 @@ void TextGiven(const uint8_t* base, uint32_t object) {
     text = &g_found;
   } else if (key == "CU_New_YouFoundSoulGem_PreNari") {
     text = &g_short;
+  } else if (key == "UI TR Soul Gem Found") {
+    text = &g_line;
   } else if (const bool name = key.size() == 12 && key.ends_with("_Toy_Name");
              key[0] == '1' && key[3] == '_' && (name || key.ends_with("_Upgrade"))) {
     const int toy = 100 + (key[1] - '0') * 10 + (key[2] - '0') - kFirstToy;
@@ -165,6 +175,7 @@ void TextGiven(const uint8_t* base, uint32_t object) {
   if (!text) return;
   std::lock_guard lock(g_mutex);
   *text = {object, Word(base, object + kStringKey), Word(base, object + kStringText), 0};
+  if (text == &g_line || text == &g_found) g_line_new = true;
 }
 
 // Whether the object still is what was seen; forgets it when it isn't.
@@ -211,6 +222,41 @@ uint32_t NameText(uint8_t* base, size_t toy, const std::string& name) {
   return at;
 }
 
+// A text of the game in UTF-16, empty when it can't be read or is longer than any of these.
+std::u16string WideAt(uint8_t* base, uint32_t at) {
+  std::u16string out;
+  while (out.size() < 160) {
+    const uint8_t* c = giantsrecomp::script::Readable(base, at + 2 * uint32_t(out.size()), 2);
+    if (!c) return {};
+    const char16_t letter = char16_t(c[0] << 8 | c[1]);
+    if (!letter) return out;
+    out += letter;
+  }
+  return {};
+}
+
+// The box's line runs under the gem when it is longer than kRoom: then the first sentence of CU_New_SoulGem, if that fits.
+void FitLine(uint8_t* base) {
+  constexpr size_t kRoom = 28;
+  static uint32_t memory = 0;
+  std::lock_guard lock(g_mutex);
+  if (!g_line_new) return;
+  g_line_new = false;
+  g_sentence = 0;
+  if (!Still(base, g_line) || !Still(base, g_found)) return;
+  const std::u16string line = WideAt(base, g_line.was), found = WideAt(base, g_found.was);
+  const size_t end = found.find(u'!');
+  if (line.size() <= kRoom || end == found.npos || end >= kRoom) return;
+  if (!memory) memory = rex::system::kernel_state()->memory()->SystemHeapAlloc(uint32_t(2 * (kRoom + 1)));
+  if (!memory) return;
+  for (size_t i = 0; i <= end + 1; ++i) {
+    rex::memory::store_and_swap<uint16_t>(base + memory + 2 * i, i <= end ? uint16_t(found[i]) : uint16_t(0));
+  }
+  g_sentence = memory;
+  PutText(base, g_line, memory);
+  REXLOG_INFO("Soul Gem mark: the pickup's line has {} letters, the shorter one {}", line.size(), end + 1);
+}
+
 // Whose gem each toy's is.
 const std::array<std::string, kToys>& Gems() {
   static const std::array<std::string, kToys> gems = [] {
@@ -235,7 +281,7 @@ void Texts(uint8_t* base, bool random) {
     PutText(base, g_upgrade[i], name);
     any = any || g_upgrade[i].ours;
   }
-  const uint32_t found = any && Still(base, g_short) ? g_short.was : 0;
+  const uint32_t found = !any ? 0 : g_sentence ? g_sentence : Still(base, g_short) ? g_short.was : 0;
   if (PutText(base, g_found, found)) {
     REXLOG_INFO("Soul Gem mark: the pickup's message {}", found ? "names who joins" : "is the game's again");
   }
@@ -292,6 +338,11 @@ void GemMarkFrame(uint8_t* base) {
   }
   skylanders::GemMarkFrame(base);
   const Clock::time_point now = Clock::now();
+  static Clock::time_point fit{};
+  if (now >= fit) {
+    FitLine(base);
+    fit = now + std::chrono::seconds(1);
+  }
   if (random == last && (!random || now < next)) return;
   Texts(base, random);
   last = random;
