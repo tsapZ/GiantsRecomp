@@ -24,6 +24,9 @@ uint32_t StoreVisitor();
 // The scripts' use of a macro (sub_821C4490, soul_gem_hook.cpp): true when it is left out.
 bool StoreUses(uint8_t* base, uint32_t op);
 
+// The scripts' check of a reference (sub_821D7948), the game's own with the shop's part around it.
+void StoreChecksReference(PPCContext& __restrict ctx, uint8_t* base);
+
 // After the scripts' check of a value (sub_821E2438, seller_hook.cpp); `before`: the script's position before it.
 void StoreChecked(PPCContext& ctx, uint8_t* base, uint32_t op, uint32_t before);
 
