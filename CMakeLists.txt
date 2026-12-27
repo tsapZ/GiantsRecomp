@@ -86,6 +86,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/seller_hook.cpp
     src/hooks/shop_store_hook.cpp
     src/hooks/soul_gem_hook.cpp
+    src/hooks/traversal_pool_hook.cpp
     src/hooks/ultrawide_hook.cpp
     src/hooks/where_hook.cpp
     src/hooks/player_place_hook.cpp
