@@ -546,8 +546,8 @@ REX_HOOK_RAW(sub_821D68E0) {
 
 // The scripts' check of a reference. The menu's scripts look at an item before they work with it (`store item def`): the last one
 // before the money goes is the one that is bought. And where the menu's cards are made it is decided here who gets one.
-REX_HOOK_RAW(sub_821D7948) {
-  using namespace giantsrecomp;
+// Called by the hook of sub_821D7948 (extra_players_hook.cpp) in place of the game's function.
+void giantsrecomp::StoreChecksReference(PPCContext& __restrict ctx, uint8_t* base) {
   const uint32_t op = ctx.r3.u32;
   const Asks asks = g_step == Step::kOpen ? PathOf(base, op) : Asks::kOther;
   if (asks == Asks::kItem) {

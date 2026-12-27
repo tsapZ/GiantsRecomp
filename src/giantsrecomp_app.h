@@ -77,6 +77,8 @@ REXCVAR_DEFINE_DOUBLE(ui_scale, 1.0, "UI",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 REXCVAR_DECLARE(std::string, scene_size);  // hooks/scene_size_hook.cpp
+REXCVAR_DECLARE(bool, extra_players);       // hooks/extra_players_hook.cpp
+REXCVAR_DECLARE(bool, extra_players_four);
 
 class GiantsrecompApp : public rex::ReXApp {
  public:
@@ -368,6 +370,9 @@ class GiantsrecompApp : public rex::ReXApp {
     skylanders::SetPortalMenuConfigPath(settings_path_);
     // L3 + R3 or F9: which controller plays as which player.
     skylanders::RegisterPlayerMenu(drawer, &app_context());
+    // Players 3 and 4 play with guest users 3 and 2, as in Spyro's Adventure: without this their controllers stand under "Not
+    // playing", and a guest of a co-op game on one of these places stays mute.
+    skylanders::SetPlayerMenuExtraPlayers(!REXCVAR_GET(extra_players) ? 0 : REXCVAR_GET(extra_players_four) ? 2 : 1);
     // F1 or F4 > Game: the game stands still and the camera flies (hooks/photo_mode_hook.cpp).
     skylanders::RegisterPhotoMode(drawer, &app_context(), window(),
                                   {"Giants", &giantsrecomp::PhotoModeCanOpen});
