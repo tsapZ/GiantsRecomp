@@ -70,7 +70,6 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/extra_players_hook.cpp
     src/hooks/figure_intro_hook.cpp
     src/hooks/game_clock_hook.cpp
-    src/hooks/physics_rest_hook.cpp
     src/hooks/gem_mark_hook.cpp
     src/hooks/health_hook.cpp
     src/hooks/intro_skip_hook.cpp
