@@ -46,9 +46,7 @@
 #include <rex/ppc/context.h>
 #include <rex/system/kernel_state.h>
 
-#include "elemental_gate_hook.h"
 #include "figure_intro_hook.h"
-#include "portal_rex/run_rules.h"
 #include "script_objects.h"
 
 REXCVAR_DEFINE_BOOL(cheat_always_crit, false, "Extras",
@@ -208,9 +206,6 @@ void Apply(Kind kind, PPCRegister& r3) {
 }  // namespace
 
 void AttributeCheckHook(PPCRegister& r3, PPCRegister& r31) {
-  if (skylanders::run::GatesOpen()) {
-    giantsrecomp::elemental_gate::Check(rex::system::kernel_state()->memory()->virtual_membase(), r31.u32, r3);
-  }
   const bool cheats_on = REXCVAR_GET(cheat_always_crit) || REXCVAR_GET(cheat_elemental_power);
   // figure_intro_hook.cpp: the arrival sequence's waits, true or false (it times the sequence).
   const bool intro_on = giantsrecomp::figure_intro::On();
