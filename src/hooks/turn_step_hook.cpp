@@ -18,11 +18,15 @@
 // A step then counts as the part of a 60th of a second the frame lasts, never as more than one. With a frame rate limit up
 // to 60 (30, the default, too) nothing is touched at all.
 //
+// Some scripts count seconds that way too ("False clocks" below): the Chompy Mage's bullet spinners fired almost three times as
+// fast at 165 FPS (Core of Light #350).
+//
 // The frame's time comes from the game clock (game_clock_hook.cpp), without slow motion: the scripts put that in themselves.
 
 #include "hooks/turn_step_hook.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -73,6 +77,7 @@ using GuestFunction = void (*)(PPCContext& __restrict, uint8_t*);
 
 constexpr uint32_t kFrameRateScale = 0x821AF4C8;  // the getters of the scripts' properties "Frame Rate Scale"
 constexpr uint32_t kScriptTimer = 0x821DE7D8;     // and "Script Timer", the level's clock in seconds
+constexpr uint32_t kGameTimeScale = 0x821DE970;   // "Game Time Scale", 100 but in slow motion (registered by sub_821DC6A8)
 constexpr uint32_t kRelativeTurn = 0x821C7328;    // and of the three relative turns: always 0
 // The game's own properties are objects of these classes (Float-, Int-, PairedFloat-, SpriteValue-, Enum-, Orientation- and
 // ScaleMeasurement), a script's variables of others.
@@ -102,6 +107,7 @@ struct Side {
   uint32_t name = 0;     // its name's address, to tell another level's variable at the same place
   bool time = false;     // it is the frame's time itself
   bool timer = false;    // it is "Script Timer"
+  bool slow = false;     // it is "Game Time Scale"
   bool moment = false;   // its name has "time" in it
   bool property = false; // it is a property of the game
 };
@@ -113,7 +119,9 @@ struct SetOp {
   uint32_t sign = 0;
   bool two = false;    // the expression has a right side
   bool known = false;  // the expression was understood
+  float constant = 0;  // the right side, when it is a constant
   bool own = false;    // it sets something to itself plus or minus a value
+  bool adds = false;   // the same, or it does so with what a macro's parameter stands for
 };
 
 // Whether the text at `address` has `word` (in small letters) in it.
@@ -145,6 +153,7 @@ Side SideOf(uint8_t* base, uint32_t path_field) {
   ReadU32(base, side.item + 8, own_name);
   side.name ^= own_name;
   side.timer = getter == kScriptTimer;
+  side.slow = getter == kGameTimeScale;
   side.time = getter == kFrameRateScale;
   for (const char* word : {"elapsed", "deltat", "delta time", "frame rate scale"}) {
     side.time |= Has(base, side.item + 8, word) || Has(base, side.item + 0x1C, word);
@@ -153,18 +162,26 @@ Side SideOf(uint8_t* base, uint32_t path_field) {
   return side;
 }
 
-// Whether two paths are the same variable or property of the same thing.
-bool SamePath(uint8_t* base, uint32_t a, uint32_t b) {
+// Whether two paths are the same variable or property of the same thing. `more`: `a` goes on for so many items.
+bool SamePath(uint8_t* base, uint32_t a, uint32_t b, uint32_t more = 0) {
   uint32_t n = 0, m = 0, as = 0, bs = 0;
-  if (!ReadU32(base, a + 8, n) || !ReadU32(base, b + 8, m) || !n || n != m || n > 16 || !ReadU32(base, a + 0x14, as) ||
+  if (!ReadU32(base, a + 8, n) || !ReadU32(base, b + 8, m) || !m || n != m + more || n > 16 || !ReadU32(base, a + 0x14, as) ||
       !ReadU32(base, b + 0x14, bs)) {
     return false;
   }
-  for (uint32_t i = 0; i < n; ++i) {
+  for (uint32_t i = 0; i < m; ++i) {
     uint32_t x = 0, y = 0;
     if (!ReadU32(base, as + 4 * i, x) || !ReadU32(base, bs + 4 * i, y) || x != y) return false;
   }
   return true;
+}
+
+// The number a side of an expression is, 0 when it is a variable. A constant has no path; its value is at +0x20 (seen
+// in a memory picture, 100 / Game Time Scale).
+float Constant(uint8_t* base, uint32_t path_field) {
+  uint32_t side = 0, value = 0;
+  if (LastItem(base, path_field) || !ReadU32(base, path_field, side) || !ReadU32(base, side + 0x20, value)) return 0;
+  return value < 0x01000000 ? float(value) : std::bit_cast<float>(value);  // a small whole number or a float
 }
 
 SetOp Classify(uint8_t* base, uint32_t op, uint32_t target, uint32_t expression) {
@@ -182,8 +199,13 @@ SetOp Classify(uint8_t* base, uint32_t op, uint32_t target, uint32_t expression)
   out.known = true;
   out.two = right_path != 0;
   out.left = SideOf(base, expression + 8);
-  if (out.two) out.right = SideOf(base, expression + 0x10);
+  if (out.two) {
+    out.right = SideOf(base, expression + 0x10);
+    out.constant = Constant(base, expression + 0x10);
+  }
   out.own = out.two && out.sign <= 1 && left_path && SamePath(base, target, left_path);
+  // 'Value'/{the variable it stands for} = 'Value' + X, in the macros that bring a value nearer to a target.
+  out.adds = out.own || (out.two && out.sign <= 1 && left_path && SamePath(base, target, left_path, 1));
   return out;
 }
 
@@ -254,6 +276,53 @@ struct Running {
   bool own = false;
 };
 Running g_set;
+
+// ---- False clocks ---------------------------------------------------------------------------------------------------------
+//
+// Some scripts count seconds without looking at a clock: in every frame they add Game Time Scale / 6000, a 60th of a second.
+// Read 2026-12-28 from the scripts of all levels and characters, these are all of them:
+//   - the Chompy Mage's bullet spinners and circles, and the circle in his cutscene (PrimitiveSpinner, PrimitiveCircleFull,
+//     CircleCutscene): when the next bullet comes and when the spinner is done
+//   - what those bullets change per second (BulletMovementPatterns: colour, size, speed, curve)
+//   - the boss fights' director (PhaseDirector): the minute of a fight of two players, the darkness, the slow motion
+// Always set-value ops right after one another: V = [X *] Game Time Scale / 6000, in one or two steps, then C = C plus or minus V.
+//
+// The step stays whole, and the op that adds it runs only in as many frames as there are 60ths of a second. In the others it is
+// left out, as if V were 0. So C goes through the very values it has at 60 FPS. Smaller steps wouldn't do: the circles fire when
+// 0.017 s are over, so in every second frame at 60 FPS (30 a second), and with 165 small steps a second in every third (55).
+// Nothing else in these scripts counts on C moving in every frame: they only ask whether it is past a time.
+
+// Whether a new 60th of a second begins in this frame. All these clocks step in the same frames.
+double g_sixtieths = 0.0;
+bool g_new_sixtieth = true;
+
+// What the set-value op before this one made of Game Time Scale: V, which is it divided by so much (0: nothing).
+struct Step {
+  uint32_t item = 0, name = 0;
+  float by = 0;
+};
+Step g_step;
+
+// Whether the op adds a 60th of a second to something, in a frame in which none begins.
+bool LeaveOut(const SetOp& op) {
+  const Step step = std::exchange(g_step, {});
+  if (!op.known) return false;
+  if (op.two && ((op.left.slow && op.sign == 3 && op.constant > 0) || (op.right.slow && op.sign == 2))) {
+    g_step = {op.target.item, op.target.name, op.sign == 3 ? op.constant : 1.0f};
+    return false;
+  }
+  if (step.by == 0) return false;
+  const auto is_step = [&](const Side& side) { return side.item == step.item && side.name == step.name; };
+  if (op.adds) {
+    return is_step(op.right) && std::abs(step.by - 6000.0f) < 0.5f && !g_new_sixtieth && REXCVAR_GET(fix_frame_steps) &&
+           REXCVAR_GET(frame_rate_limit) > 60;
+  }
+  // V = V / 60, V = V * 0.01
+  if ((op.sign == 2 || op.sign == 3) && op.constant > 0 && is_step(op.left) && is_step(op.target)) {
+    g_step = {step.item, step.name, op.sign == 3 ? step.by * op.constant : step.by / op.constant};
+  }
+  return false;
+}
 
 // ---- The turns --------------------------------------------------------------------------------------------------------------
 
@@ -398,6 +467,10 @@ namespace giantsrecomp {
 void TurnStepFrame(double seconds) {
   ++g_frame;
   if (seconds > 0.0) g_seconds = seconds;
+  // A frame of a 60th or longer is one step, as in the game. What it has too much counts for the next, but never more than one.
+  g_sixtieths = std::min(g_sixtieths + std::max(seconds, 0.0) * 60.0, 2.0);
+  g_new_sixtieth = g_sixtieths >= 1.0;
+  if (g_new_sixtieth) g_sixtieths -= 1.0;
 }
 
 }  // namespace giantsrecomp
@@ -411,7 +484,12 @@ REX_HOOK_RAW(sub_821E1168) {
   // Of an angle set to itself plus X, X alone is asked.
   g_set = {op.own ? HasTime(op.right) : HasTime(op), op.own};
   Remember(op.target, HasTime(op));
-  __imp__sub_821E1168(ctx, base);
+  if (LeaveOut(op)) {
+    // Safe: all the op does is find its target and set it (sub_821E42D8). 0 is what it gives back when it finds no target.
+    ctx.r3.u64 = 0;
+  } else {
+    __imp__sub_821E1168(ctx, base);
+  }
   g_set = outer;
 }
 
