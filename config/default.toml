@@ -200,7 +200,8 @@ registers = ["r3"]
 # of the clock, r31) that would raise shorter steps to the minimum (the Cemu packs for the Wii U
 # version patch out such a clamp against a speed-up above 120 FPS). Here the minimum is 0, so it
 # never does: src/hooks/game_clock_hook.cpp only logs the minimum and, with game_clock_log, the game
-# time against real time (speed 1.000 measured at 230-240 FPS). It changes nothing. Found
+# time against real time (speed 1.000 measured at 230-240 FPS). It also hands the frame's time to
+# src/hooks/turn_step_hook.cpp. It changes nothing. Found
 # 2026-10-20 in the Ghidra listing and checked in the generated code.
 [[midasm_hook]]
 address = 0x822F197C
@@ -379,3 +380,60 @@ return_on_true = true
 # models from Content/Models/UI/, and the photo mode leaves them out: the hooks answer 0 at once for them. Found 2026-12-26 in
 # the traversals' tables of functions (_traversalFunctions +0x3C) in memory, at the kind the actors' nodes have (_handle 20).
 # Safe: both functions answer 0 without doing anything for a node with nothing under it (+0x20 is 0).
+
+# The memory of the game's drawing passes (Core of Light #350, 2026-12-27; traversal_pool_hook.cpp has the whole story).
+# sub_822E5B70 makes the pool in which every pass over the scene (igTraversalInstance) keeps what it collects: it reads
+# Sg/@traversalBlockSize and Sg/@traversalBlockCount from the disc's alchemy.xml into r1+80 and r1+84 (1024 and 1024: 1 MB)
+# and multiplies them into r29. 0x822E5C90 is the call that takes that much from the game's heap. Found from the crash's
+# own list pointer (0) back to who makes it. The hook gives 8 MB of its own instead (address in r3, size in r29, block size
+# in r1+80, all as sub_822BDB10 gets them a little later) and goes on behind the call. Safe: 4096 bytes are the engine's
+# default block, 2048 blocks the most the pool's object (12 levels) and its 3840 bytes of bits have room for, the pool is
+# made once and never given back, and without 8 MB to be had the hook changes nothing.
+[[midasm_hook]]
+address = 0x822E5C90
+name = "TraversalPoolMemoryHook"
+registers = ["r1", "r3", "r29"]
+jump_address_on_true = 0x822E5C94
+
+# With that pool full a pass gets no list of states (+152 stays 0) and the engine leaves the pass out (sub_822E5600 asks the
+# pass, vtable +96, and skips its two later calls). Before that question six functions of the game write into the list without
+# a look, the crash of #350 (sub_82198D00, a write of guest 0xCA4). Each hook stands right after the call that should have
+# made the list, reads the pass's pointer in the named register and, only when it is 0, goes to the function's own end:
+# sub_82198CC8 and sub_8218FEC8 (the list's reset), then the starts of the sprite passes (sub_82193458, sub_82193CF8), the
+# scene (sub_82197458) and the shadows (sub_82190108). Found as all callers of sub_82198D00. Safe: with the list there
+# nothing changes; without it only what would have been written into it is left out.
+[[midasm_hook]]
+address = 0x82198CE0
+name = "TraversalNoListHook"
+registers = ["r31"]
+jump_address_on_true = 0x82198CE8
+
+[[midasm_hook]]
+address = 0x8218FEE0
+name = "TraversalNoListHook"
+registers = ["r31"]
+jump_address_on_true = 0x8219000C
+
+[[midasm_hook]]
+address = 0x821934EC
+name = "TraversalNoListHook"
+registers = ["r28"]
+jump_address_on_true = 0x821937E4
+
+[[midasm_hook]]
+address = 0x82193D18
+name = "TraversalNoListHook"
+registers = ["r30"]
+jump_address_on_true = 0x82193D20
+
+[[midasm_hook]]
+address = 0x821974A8
+name = "TraversalNoListHook"
+registers = ["r28"]
+jump_address_on_true = 0x8219761C
+
+[[midasm_hook]]
+address = 0x82190128
+name = "TraversalNoListHook"
+registers = ["r28"]
+jump_address_on_true = 0x821903A0
