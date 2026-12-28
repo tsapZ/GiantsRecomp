@@ -437,3 +437,23 @@ address = 0x82190128
 name = "TraversalNoListHook"
 registers = ["r28"]
 jump_address_on_true = 0x821903A0
+
+# Havok puts a body to rest by how far it got in every 4th and 16th physics step, and the game does one step per frame: the
+# higher the frame rate, the sooner something slow is stopped (found in Swap Force, Core of Light #256). Both functions
+# that integrate bodies count the steps in the motion's byte +9, sub_824F8BB0 at 0x824F92E0 (motion in r30) and
+# sub_824F9918 at 0x824FA090 (motion in r31), loaded into r11, each a branch target, so the hooks sit on the instruction
+# after the load. The step's info (its start, end and length at +0, +4 and +8) is the functions' r4, kept in r22 and r18
+# and written nowhere else in them. Found by the same instructions as in Trap Team and Swap Force (2026-12-28).
+# src/hooks/physics_rest_hook.cpp lets the checks run 30 times a second. Safe: a skipped step goes where the game's own
+# branch goes after three of four counts (0x824F98B4, 0x824FA28C), and r11 is written anew there.
+[[midasm_hook]]
+address = 0x824F92E4
+name = "PhysicsRestHook"
+registers = ["r22", "r30"]
+jump_address_on_true = 0x824F98B4
+
+[[midasm_hook]]
+address = 0x824FA094
+name = "PhysicsRestHook"
+registers = ["r18", "r31"]
+jump_address_on_true = 0x824FA28C
