@@ -10,11 +10,11 @@ Updated at the end of every session. Only record what a build actually did.
 | Game data | disc extracted into `rom/` (988 files), `default.xex` hash pinned |
 | SDK | our fork `tsapZ/rexglue-sdk`, branch `skylanders`, shared with SwapForceRecomp and SSARecomp |
 | Codegen | works: 188 files; four jump tables needed their real size (config/default.toml) |
-| Boot | ✅ to the title screen ("Press A to begin") in about 15 s, logo movies skipped |
-| Menus | ✅ autosave notice, Choose Play (Story, Battle Mode, Settings), game slots, difficulty |
-| In-game | ✅ new game: the in-engine intro with Eon's voice plays through, the portal prompt, Chapter 1 with the HUD |
-| Portal | ✅ emulated portal: Scarlet Ninjini placed at the prompt, her portal sequence, then play |
-| Portal menu | ✅ opens by itself at "Please put a Skylander", closes when a figure is on; the portal check opens on "too many Skylanders"; nothing in the pause menu. Every Skylander, sidekick and magic item shows the game's collection portrait, the element filters the game's symbols; magic items have the game's names; the details view shows each Skylander's upgrades as the game's upgrade screen does (names, descriptions, prices, pictures) |
+| Boot | to the title screen ("Press A to begin") in about 15 s, logo movies skipped |
+| Menus | autosave notice, Choose Play (Story, Battle Mode, Settings), game slots, difficulty |
+| In-game | new game: the in-engine intro with Eon's voice plays through, the portal prompt, Chapter 1 with the HUD |
+| Portal | emulated portal: Scarlet Ninjini placed at the prompt, her portal sequence, then play |
+| Portal menu | opens by itself at "Please put a Skylander", closes when a figure is on; the portal check opens on "too many Skylanders"; nothing in the pause menu. Every Skylander, sidekick and magic item shows the game's collection portrait, the element filters the game's symbols; magic items have the game's names; the details view shows each Skylander's upgrades as the game's upgrade screen does (names, descriptions, prices, pictures) |
 | Languages | English, German, French, Spanish (Spain and Latin America), Italian: menus and subtitles checked; German, Italian and Spain's Spanish through a region hook |
 | Frame rate | 30 FPS by default as on the console; `frame_rate_limit` (F4 > Bildrate) gives 60.0 and 143.9 FPS on the title screen, 96-97 FPS in the first level with 144 (scale 2); walking speed and the intro's pace unchanged |
 | Audio | works; the game mixes real 5.1: voices on the center, bass effects on the LFE, the rear channels in use (measured 2026-10-20 with a temporary per-channel peak log of the guest's 6-channel render frames). With Windows' output device set to 5.1 the SDK passes the six channels through, otherwise it folds them to stereo |
