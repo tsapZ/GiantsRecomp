@@ -14,7 +14,7 @@
 //   - that angle is still what the last step left. Some scripts attach a thing to another one in every frame (which gives it
 //     that one's angles) and then turn it by an offset: that is no step, and the angle has changed in between
 //   - X is less than 45 degrees
-//   - X doesn't know the time already ("Frame Rate Scale", or a variable the scripts work out from the time: Timed below)
+//   - X doesn't have the frame's time in it already ("Which amounts know the time" below)
 // A step then counts as the part of a 60th of a second the frame lasts, never as more than one. With a frame rate limit up
 // to 60 (30, the default, too) nothing is touched at all.
 //
@@ -23,11 +23,14 @@
 #include "hooks/turn_step_hook.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <memory>
+#include <unordered_map>
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
@@ -61,43 +64,91 @@ extern "C" void __imp__sub_821E1168(PPCContext& __restrict ctx, uint8_t* base);
 namespace {
 
 using giantsrecomp::script::LastItem;
-using giantsrecomp::script::NameIs;
+using giantsrecomp::script::Readable;
 using giantsrecomp::script::ReadU32;
 using rex::memory::load_and_swap;
 using rex::memory::store_and_swap;
 using GuestFunction = void (*)(PPCContext& __restrict, uint8_t*);
 
-constexpr uint32_t kFrameRateScale = 0x821AF4C8;  // the getter of the scripts' property "Frame Rate Scale"
-constexpr uint32_t kExpression = 0x820DD808;  // an expression: left +8, operator +0xC (0 plus, 1 minus), right +0x10
+constexpr uint32_t kFrameRateScale = 0x821AF4C8;  // the getters of the scripts' properties "Frame Rate Scale"
+constexpr uint32_t kScriptTimer = 0x821DE7D8;     // and "Script Timer", the level's clock in seconds
+constexpr uint32_t kRelativeTurn = 0x821C7328;    // and of the three relative turns: always 0
+// The game's own properties are objects of these classes (Float-, Int-, PairedFloat-, SpriteValue-, Enum-, Orientation- and
+// ScaleMeasurement), a script's variables of others.
+constexpr uint32_t kProperties[] = {0x820DDA88, 0x820DDA18, 0x820DDAF8, 0x820E2708, 0x820DDB68, 0x820DDDC8, 0x820DDE30};
+constexpr uint32_t kExpression = 0x820DD808;  // an expression: left +8, operator +0xC (0 + 1 - 2 * 3 /), right +0x10
 
 // The game's thread only, all of it: scripts run on no other.
 double g_seconds = 1.0 / 60.0;
 uint32_t g_frame = 1;
 
-// What the set-value op that runs now means for a turn.
+// ---- Which amounts know the time ------------------------------------------------------------------------------------------
+//
+// The scripts have no names to go by: "math scratch" is an amount per frame in one of them and "Frame Rate Scale * 5" in the
+// next. So this follows the time through their set-value ops, as a unit of measure. A value has the frame's time in it when
+//   - it is "Frame Rate Scale", or a variable named after such a value ("time elapsed", "deltaTime"): some of them come
+//     into a macro as its parameter, which is no set-value op
+//   - it is the difference to "Script Timer", or of two variables named after a time
+//   - it is such a value times or divided by something, or a sum of nothing but such values and constants. (A speed plus an
+//     acceleration times the time is a speed, not a way.)
+// A variable that gets such a value is remembered until it gets another one; the game's own properties (a place, a speed)
+// belong to a thing each and are never remembered. "Game Time Scale" isn't the frame's time: that
+// is the slow motion, 100 at any frame rate.
+
+// What a side of an expression is.
+struct Side {
+  uint32_t item = 0;     // the variable or property, 0 for a constant
+  uint32_t name = 0;     // its name's address, to tell another level's variable at the same place
+  bool time = false;     // it is the frame's time itself
+  bool timer = false;    // it is "Script Timer"
+  bool moment = false;   // its name has "time" in it
+  bool property = false; // it is a property of the game
+};
+
+// A set-value op: its target's path is at +0x1C, its expression at +0x20.
 struct SetOp {
-  bool timed = false;  // its value knows the time
+  uint32_t op = 0, target_path = 0, expression = 0;
+  Side target, left, right;
+  uint32_t sign = 0;
+  bool two = false;    // the expression has a right side
+  bool known = false;  // the expression was understood
   bool own = false;    // it sets something to itself plus or minus a value
 };
-SetOp g_set;
 
-bool IsNamed(uint8_t* base, uint32_t item, const char* name) {
-  return NameIs(base, item + 8, name) || NameIs(base, item + 0x1C, name);  // a variable's, a macro parameter's
+// Whether the text at `address` has `word` (in small letters) in it.
+bool Has(uint8_t* base, uint32_t address, const char* word) {
+  uint32_t string = 0;
+  if (!ReadU32(base, address, string)) return false;
+  string &= ~1u;  // the tag bit
+  char text[48] = {};
+  for (uint32_t i = 0; i + 1 < sizeof(text); ++i) {
+    const uint8_t* p = Readable(base, string + i, 1);
+    if (!p || !*p) break;
+    text[i] = char(std::tolower(*p));
+  }
+  return std::strstr(text, word) != nullptr;
 }
 
-// Whether a side of an expression knows the time: the property itself, or one of the variables that the scripts which turn
-// something by them have worked out from the time before (every such script of the disc was looked through). "Game Time
-// Scale" isn't one: that is the slow motion, 100 at any frame rate.
-// "scratch" is one of those too, but not in the rotating blades' "scratch * direction" and "spin speed * scratch".
-bool Timed(uint8_t* base, uint32_t item, uint32_t other) {
-  uint32_t getter = 0;
-  if (!item) return false;
-  if (ReadU32(base, item + 0xC, getter) && getter == kFrameRateScale) return true;
-  for (const char* name : {"math scratch", "math scratch 2", "math scratch 3", "math scratch(1)", "pivot turn rate",
-                           "projectile time scale", "projectile frame rate scale"}) {
-    if (IsNamed(base, item, name)) return true;
+Side SideOf(uint8_t* base, uint32_t path_field) {
+  Side side;
+  uint32_t getter = 0, own_name = 0, type = 0;
+  side.item = LastItem(base, path_field);
+  if (!side.item) return side;
+  ReadU32(base, side.item + 0xC, getter);
+  if (getter == kRelativeTurn) return {};  // as good as a constant 0
+  ReadU32(base, side.item, type);
+  side.property = std::find(std::begin(kProperties), std::end(kProperties), type) != std::end(kProperties);
+  // A variable's name is at +8, a macro parameter's or a structure's member's at +0x1C.
+  ReadU32(base, side.item + 0x1C, side.name);
+  ReadU32(base, side.item + 8, own_name);
+  side.name ^= own_name;
+  side.timer = getter == kScriptTimer;
+  side.time = getter == kFrameRateScale;
+  for (const char* word : {"elapsed", "deltat", "delta time", "frame rate scale"}) {
+    side.time |= Has(base, side.item + 8, word) || Has(base, side.item + 0x1C, word);
   }
-  return IsNamed(base, item, "scratch") && !(other && (IsNamed(base, other, "direction") || IsNamed(base, other, "spin speed")));
+  side.moment = Has(base, side.item + 8, "time") || Has(base, side.item + 0x1C, "time");
+  return side;
 }
 
 // Whether two paths are the same variable or property of the same thing.
@@ -114,40 +165,91 @@ bool SamePath(uint8_t* base, uint32_t a, uint32_t b) {
   return true;
 }
 
-// The set-value op: its target's path is at +0x1C, its expression at +0x20.
-SetOp Classify(uint8_t* base, uint32_t target, uint32_t expression) {
+SetOp Classify(uint8_t* base, uint32_t op, uint32_t target, uint32_t expression) {
   SetOp out;
-  uint32_t type = 0, sign = 0, left_path = 0;
+  out.op = op;
+  out.target_path = target;
+  out.expression = expression;
+  out.target = SideOf(base, op + 0x1C);
+  uint32_t type = 0, left_path = 0, right_path = 0;
   if (!ReadU32(base, expression, type) || type != kExpression) return out;
-  const uint32_t left = LastItem(base, expression + 8), right = LastItem(base, expression + 0x10);
-  out.timed = Timed(base, left, right) || Timed(base, right, left);
-  out.own = right && ReadU32(base, expression + 0xC, sign) && sign <= 1 && ReadU32(base, expression + 8, left_path) &&
-            SamePath(base, target, left_path);
-  if (!out.own) return out;
-  // Haunted Approach's coil and ring turn by a "Spin Amount" from the time; the pirate ship's blades have one per frame.
-  uint32_t first = giantsrecomp::script::StackItem(base, expression + 8, 0);
-  out.timed |= first && (IsNamed(base, first, "My Coil") || IsNamed(base, first, "My Ring"));
+  if (!ReadU32(base, expression + 8, left_path) || !ReadU32(base, expression + 0xC, out.sign) ||
+      !ReadU32(base, expression + 0x10, right_path)) {
+    return out;
+  }
+  out.known = true;
+  out.two = right_path != 0;
+  out.left = SideOf(base, expression + 8);
+  if (out.two) out.right = SideOf(base, expression + 0x10);
+  out.own = out.two && out.sign <= 1 && left_path && SamePath(base, target, left_path);
   return out;
 }
 
-// Thousands of sets run in a frame, few of them a turn: an op is looked at when it first sets one, and its answer is kept in a
-// direct-mapped table, with its two pointers to tell another level's op at the same address.
-SetOp Look(uint8_t* base, uint32_t op) {
-  struct Slot {
-    uint32_t op, target, expression;
-    SetOp what;
-  };
-  constexpr uint32_t kSlots = 4096;  // the index below is the hash's top 12 bits
-  static std::unique_ptr<Slot[]> table(new Slot[kSlots]());
+// Thousands of set-value ops run in a frame, so each is looked at once: direct-mapped, with its two pointers to tell another
+// level's op at the same address.
+const SetOp& Look(uint8_t* base, uint32_t op) {
+  constexpr uint32_t kSlots = 16384;  // the index below is the hash's top 14 bits
+  static std::unique_ptr<SetOp[]> table(new SetOp[kSlots]());
   const uint32_t target = load_and_swap<uint32_t>(base + op + 0x1C), expression = load_and_swap<uint32_t>(base + op + 0x20);
-  Slot& slot = table[(op * 2654435761u) >> 20];
-  if (slot.op != op || slot.target != target || slot.expression != expression) {
-    slot = {op, target, expression, Classify(base, target, expression)};
-  }
-  return slot.what;
+  SetOp& slot = table[(op * 2654435761u) >> 18];
+  if (slot.op != op || slot.target_path != target || slot.expression != expression) slot = Classify(base, op, target, expression);
+  return slot;
 }
 
-uint32_t g_op = 0;  // the set-value op that runs now, or 0
+// The variables that have the time in them now, by address, with their names. Few do, so a table of bits answers for nearly all.
+std::unordered_map<uint32_t, uint32_t> g_timed;
+uint8_t g_timed_bits[8192];
+
+uint32_t Bit(uint32_t item) { return (item * 2654435761u) >> 16; }
+
+bool HasTime(const Side& side) {
+  if (side.time) return true;
+  const uint32_t bit = Bit(side.item);
+  if (!side.item || side.property || !(g_timed_bits[bit >> 3] >> (bit & 7) & 1)) return false;
+  const auto at = g_timed.find(side.item);
+  return at != g_timed.end() && at->second == side.name;
+}
+
+bool HasTime(const SetOp& op) {
+  if (!op.known) return false;
+  const bool left = HasTime(op.left);
+  if (!op.two) return left;
+  const bool right = HasTime(op.right);
+  switch (op.sign) {
+    case 0:
+    case 1:
+      if (op.sign == 1 && (op.left.timer || op.right.timer || (op.left.moment && op.right.moment))) return true;
+      return (left || right) && (left || !op.left.item) && (right || !op.right.item);
+    case 2:
+      return left || right;
+    default:
+      return left && !right;
+  }
+}
+
+void Remember(const Side& target, bool time) {
+  const uint32_t bit = Bit(target.item);
+  if (!target.item || target.property || (!time && !(g_timed_bits[bit >> 3] >> (bit & 7) & 1))) return;
+  if (!time) {
+    g_timed.erase(target.item);
+    return;
+  }
+  if (g_timed.size() > 20000) {  // many levels later
+    g_timed.clear();
+    std::fill(std::begin(g_timed_bits), std::end(g_timed_bits), uint8_t(0));
+  }
+  g_timed[target.item] = target.name;
+  g_timed_bits[bit >> 3] |= uint8_t(1 << (bit & 7));
+}
+
+// The set-value op that runs now. None: a slider sets the value, with no time in it.
+struct Running {
+  bool timed = false;
+  bool own = false;
+};
+Running g_set;
+
+// ---- The turns --------------------------------------------------------------------------------------------------------------
 
 struct Angles {
   float at[3] = {};  // facing, tilt, roll
@@ -224,12 +326,14 @@ double FrameFactor() {
   return steps >= 1.0 ? 1.0 : std::max(steps, 0.01);
 }
 
+// Whether the scripts have to be watched at all.
+bool Watching() { return (REXCVAR_GET(fix_frame_steps) && REXCVAR_GET(frame_rate_limit) > 60) || REXCVAR_GET(log_turn_steps); }
+
 // Instead of a setter: r3 is the thing (or, with the lowest bit set, its angles), r4 points to the value.
 void Turn(PPCContext& ctx, uint8_t* base, int axis, bool relative, GuestFunction setter) {
   const double factor = FrameFactor();
-  if (factor == 1.0 && !REXCVAR_GET(log_turn_steps)) return setter(ctx, base);
-  const SetOp op = g_op ? Look(base, g_op) : SetOp{};  // without an op it is a slider that runs: no time in its value
-  if (op.timed || (!relative && !op.own)) return setter(ctx, base);
+  if (!Watching()) return setter(ctx, base);
+  if (g_set.timed || (!relative && !g_set.own)) return setter(ctx, base);
 
   const uint64_t thing_register = ctx.r3.u64, value_register = ctx.r4.u64, stack = ctx.r1.u64;
   const float value = load_and_swap<float>(base + ctx.r4.u32);
@@ -278,12 +382,17 @@ void TurnStepFrame(double seconds) {
 
 }  // namespace giantsrecomp
 
-// The set-value op's execute (vtable 0x820E1178, slot 27), r3 = the op: only remembered, for the setters it calls.
+// The set-value op's execute (vtable 0x820E1178, slot 27), r3 = the op: whether its value has the time in it, for the setters it
+// calls and for the variable it sets.
 REX_HOOK_RAW(sub_821E1168) {
-  const uint32_t outer = g_op;
-  g_op = ctx.r3.u32;
+  if (!Watching()) return __imp__sub_821E1168(ctx, base);
+  const SetOp& op = Look(base, ctx.r3.u32);
+  const Running outer = g_set;
+  // Of an angle set to itself plus X, X alone is asked.
+  g_set = {op.own ? HasTime(op.right) : HasTime(op), op.own};
+  Remember(op.target, HasTime(op));
   __imp__sub_821E1168(ctx, base);
-  g_op = outer;
+  g_set = outer;
 }
 
 // The six setters, found 2026-12-28 where the game registers these properties by name (sub_821C6950).
