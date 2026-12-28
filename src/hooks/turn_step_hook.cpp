@@ -21,6 +21,8 @@
 // Some scripts count seconds that way too ("False clocks" below): the Chompy Mage's bullet spinners fired almost three times as
 // fast at 165 FPS (Core of Light #350).
 //
+// One thing is moved that way too: a platform the player stands on ("The platform" below).
+//
 // The frame's time comes from the game clock (game_clock_hook.cpp), without slow motion: the scripts put that in themselves.
 
 #include "hooks/turn_step_hook.h"
@@ -65,12 +67,14 @@ extern "C" void __imp__sub_821C6DD8(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821C6F18(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821C7058(PPCContext& __restrict ctx, uint8_t* base);
 extern "C" void __imp__sub_821E1168(PPCContext& __restrict ctx, uint8_t* base);
+extern "C" void __imp__sub_821CD6B8(PPCContext& __restrict ctx, uint8_t* base);
 
 namespace {
 
 using giantsrecomp::script::LastItem;
 using giantsrecomp::script::Readable;
 using giantsrecomp::script::ReadU32;
+using giantsrecomp::script::StackItem;
 using rex::memory::load_and_swap;
 using rex::memory::store_and_swap;
 using GuestFunction = void (*)(PPCContext& __restrict, uint8_t*);
@@ -324,6 +328,55 @@ bool LeaveOut(const SetOp& op) {
   return false;
 }
 
+// ---- The platform ----------------------------------------------------------------------------------------------------------
+//
+// The platform of Level_202's third inside part (Arkeyan_Copter_Int03_Platform) moves itself by 0.5 in every frame, to its waypoint
+// and back to where it began: 30 a second at 60 FPS, 60 at 120, with the player on it. It is a displace op: target +0x1C (a path),
+// how to combine +0x20, length +0x24, heading +0x28, pitch +0x2C (expressions; seen in a memory picture of Level_210). Read
+// 2026-12-28 in the scripts of all levels and characters: only this script's two ops move "my" by a constant 0.5, level, along the
+// heading of something of "my". What else is displaced per frame is an effect or barely moves.
+//
+// The step stays whole and is left out in the frames in which no 60th of a second begins, like the false clocks. So the platform
+// goes through the places it has at 60 FPS, and the script's own question (is it closer than 1 to the end?) gets the same answers.
+
+constexpr uint32_t kMy = 0x821D6F50;       // the getter of "my", the thing whose script it is
+constexpr uint32_t kHeading = 0x821C5320;  // and of a place's "heading", the direction from "my" (registered by sub_821C4EC8)
+
+bool IsPlatformStep(uint8_t* base, uint32_t op) {
+  // The op is about to run, so its own fields are there.
+  const auto field = [&](uint32_t at) { return load_and_swap<uint32_t>(base + op + at); };
+  const auto getter = [&](uint32_t item) {
+    uint32_t out = 0;
+    return item && ReadU32(base, item + 0xC, out) ? out : 0;
+  };
+  const uint32_t length = field(0x24), heading = field(0x28), pitch = field(0x2C);
+  if (!length || !heading || !pitch || field(0x20) != 0 || Constant(base, length + 8) != 0.5f) return false;
+  for (const uint32_t value : {length, heading, pitch}) {
+    uint32_t type = 0, right = 0;
+    if (!ReadU32(base, value, type) || type != kExpression || !ReadU32(base, value + 0x10, right) || right) return false;
+  }
+  if (LastItem(base, pitch + 8) || Constant(base, pitch + 8) != 0.0f) return false;
+  const uint32_t target = LastItem(base, op + 0x1C);
+  return getter(target) == kMy && StackItem(base, op + 0x1C, 0) == target && getter(StackItem(base, heading + 8, 0)) == kMy &&
+         getter(LastItem(base, heading + 8)) == kHeading;
+}
+
+// log_turn_steps: how many of its steps were taken in a second.
+void LogPlatform(bool taken) {
+  static std::chrono::steady_clock::time_point since{};
+  static int steps = 0, left_out = 0;
+  const auto now = std::chrono::steady_clock::now();
+  const double seconds = std::chrono::duration<double>(now - since).count();
+  if (seconds >= 1.0) {
+    if (seconds <= 1.5) {
+      REXLOG_INFO("Platform step: {:.1f} a second, {} taken and {} left out in {:.3f} s", steps * 0.5 / seconds, steps, left_out, seconds);
+    }
+    since = now;
+    steps = left_out = 0;
+  }
+  ++(taken ? steps : left_out);
+}
+
 // ---- The turns --------------------------------------------------------------------------------------------------------------
 
 struct Angles {
@@ -492,6 +545,20 @@ REX_HOOK_RAW(sub_821E1168) {
     __imp__sub_821E1168(ctx, base);
   }
   g_set = outer;
+}
+
+// The displace op's execute (vtable 0x820E0150, slot 27), r3 = the op.
+REX_HOOK_RAW(sub_821CD6B8) {
+  if (Watching() && IsPlatformStep(base, ctx.r3.u32)) {
+    const bool leave_out = !g_new_sixtieth && REXCVAR_GET(fix_frame_steps) && REXCVAR_GET(frame_rate_limit) > 60;
+    if (REXCVAR_GET(log_turn_steps)) LogPlatform(!leave_out);
+    if (leave_out) {
+      // Safe for the same reasons: all the op does is find its target, add the way to its place and set that.
+      ctx.r3.u64 = 0;
+      return;
+    }
+  }
+  __imp__sub_821CD6B8(ctx, base);
 }
 
 // The six setters, found 2026-12-28 where the game registers these properties by name (sub_821C6950).
