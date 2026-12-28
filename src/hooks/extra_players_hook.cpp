@@ -1382,10 +1382,9 @@ void TellFigureOff(uint8_t* base, Extra& p) {
   }
   if (g_ticks - p.on_at < kOff || (p.off_told_at && g_ticks - p.off_told_at < kAgain)) return;
   p.off_told_at = g_ticks;
-  const std::string english = fmt::format("Player {}'s Skylander is off the portal.\nPut it back, or what it earns is lost.", p.Player());
-  const std::string german = fmt::format("Der Skylander von Spieler {} steht nicht auf dem Portal.\nStell ihn zur\xC3\xBC" "ck, sonst geht "
-                                         "verloren, was er verdient.", p.Player());
-  skylanders::PostPortalToast(english.c_str(), german.c_str(), 6.0f);  // copies the text
+  skylanders::PostPortalToast("Player {}'s Skylander is off the portal.\nPut it back, or what it earns is lost.",
+                              "Der Skylander von Spieler {} steht nicht auf dem Portal.\nStell ihn zur\xC3\xBC" "ck, sonst geht "
+                              "verloren, was er verdient.", {std::to_string(p.Player())}, 6.0f);
   REXLOG_INFO("Extra players: a message says that player {}'s figure is off the portal", p.Player());
 }
 
