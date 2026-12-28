@@ -67,6 +67,7 @@ set(GIANTSRECOMP_SOURCES
     src/localization.cpp
     src/settings_pages.cpp
     src/hooks/attribute_cheats_hook.cpp
+    src/hooks/elemental_gate_hook.cpp
     src/hooks/extra_players_hook.cpp
     src/hooks/figure_intro_hook.cpp
     src/hooks/game_clock_hook.cpp
