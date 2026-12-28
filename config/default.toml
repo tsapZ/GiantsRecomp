@@ -200,7 +200,8 @@ registers = ["r3"]
 # of the clock, r31) that would raise shorter steps to the minimum (the Cemu packs for the Wii U
 # version patch out such a clamp against a speed-up above 120 FPS). Here the minimum is 0, so it
 # never does: src/hooks/game_clock_hook.cpp only logs the minimum and, with game_clock_log, the game
-# time against real time (speed 1.000 measured at 230-240 FPS). It changes nothing. Found
+# time against real time (speed 1.000 measured at 230-240 FPS). It also hands the frame's time to
+# src/hooks/turn_step_hook.cpp. It changes nothing. Found
 # 2026-10-20 in the Ghidra listing and checked in the generated code.
 [[midasm_hook]]
 address = 0x822F197C

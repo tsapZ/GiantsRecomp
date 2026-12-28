@@ -16,6 +16,8 @@
 // The midasm hook at 0x822F197C (config/default.toml) runs at the minimum's compare
 // (fcmpu cr6,f0,f13: f0 = the step, f13 = the minimum, r31 = the clock) and changes nothing.
 //
+// The time the frame really took goes to turn_step_hook.cpp (what the levels' scripts turn once per frame).
+//
 // The physics has a minimum of its own: sub_8223C6C0 keeps the step it hands out each frame (to the
 // Havok world and six other per-frame callers) at no less than half the nominal 1/60 s, so above
 // 120 FPS the physics ran faster than real time (Core of Light #226; found 2026-12-14).
@@ -29,6 +31,10 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
+#include <rex/memory/utils.h>
+#include <rex/system/kernel_state.h>
+
+#include "hooks/turn_step_hook.h"
 
 // The SDK's frame rate limit (ui/presenter.cpp): the emulated vblank's rate, so the most frames a
 // second the game draws; 0 is no limit, and the SDK then runs the game at 30.
@@ -54,6 +60,10 @@ void GameClockMinStepHook(PPCRegister& f0, PPCRegister& f13, PPCRegister& r31) {
   if (!logged.exchange(true)) {
     REXLOG_INFO("Game clock {:08X}: minimum step {:.6f} s", r31.u32, f13.f64);
   }
+  // The step without the clock's time scale (+0x0C: slow motion).
+  const uint8_t* base = rex::system::kernel_state()->memory()->virtual_membase();
+  const float scale = rex::memory::load_and_swap<float>(base + r31.u32 + 0xC);
+  giantsrecomp::TurnStepFrame(scale > 0.0f ? f0.f64 / scale : 0.0);
   if (!REXCVAR_GET(game_clock_log)) return;
   const auto now = Clock::now();
   if (g_since == Clock::time_point{}) g_since = now;
