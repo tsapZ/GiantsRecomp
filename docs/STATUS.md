@@ -1029,5 +1029,6 @@ above and docs/roadmap.md.
 - The bullets of the last fight in chapter 7 keep their own time above 60 FPS (`fix_frame_steps`): 20 volleys a second at 165 FPS, as at 60.
   The scripts counted every picture as a 60th of a second, so a fast PC had far more bullets in the air at once.
 - Turning blades, barrels and debris turn by time as well, not by pictures.
+- The moving platform inside Level_202 is no longer faster than at 60 FPS.
 - The game's memory for its drawing passes is 8 MB instead of 1 MB, with a reserve of 4 MB behind it: with the memory cut down to 96 and to
   32 KB for a test, the reserve took over and the level went on.
