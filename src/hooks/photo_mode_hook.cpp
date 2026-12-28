@@ -13,6 +13,7 @@
 //     sub_821937F0, one after the other by sub_821915A8. While the mode is open none goes in.
 //   - The photo camera moves with the first camera that is asked for after a step of the game.
 
+#include "hooks/free_camera_hook.h"
 #include "hooks/photo_marks_hook.h"
 #include "hooks/photo_mode_hook.h"
 #include "hooks/photo_walls_hook.h"
@@ -154,6 +155,8 @@ REX_HOOK_RAW(sub_82198DB0) {
   __imp__sub_82198DB0(ctx, base);
   // Nothing drawn (sub_821984B0 leaves then as well).
   if (!(LoadFloat(base, out + kFar) > LoadFloat(base, out + kNear))) return;
+  // The free camera, also in the frame the photo mode starts from.
+  if (!g_active || !skylanders::PhotoModeOpen()) giantsrecomp::TurnFreeCamera(ctx, base, out);
   if (!skylanders::PhotoModeOpen()) return;
   // The first one of a frame moves ours, the others (reflections, shadows) get the same.
   const bool first = g_new_frame.exchange(false);
