@@ -47,8 +47,9 @@ constexpr uint32_t kPassList = 144 + 8;  // a pass's list of states (its state m
 // 8 MB. The block size is the engine's own default and Trap Team's; the count is the most the pool can have: its twelve
 // levels (block size, twice that, ...) and the 3840 bytes for its bits both end at 2048 blocks. The game's own heap has no
 // 8 MB in one piece at that point (its answer is 0, and the game then runs with a pool at address 0: a crash at every
-// start, tried 2026-12-27), so this memory comes from the console's physical memory, where that heap lies as well. Taken
-// from the bottom: the game takes its own from the top, so nothing of it moves.
+// start, tried 2026-12-27), so this memory comes from the console's physical memory, where that heap lies as well.
+// That memory is given out from the top, so the 8 MB lie right under what the game has by then, and what it takes later
+// lies 8 MB lower than without them. Nothing found that counts on such an address.
 constexpr uint32_t kBlockSize = 4096;
 constexpr uint32_t kBlockCount = 2048;
 
@@ -57,13 +58,13 @@ std::atomic<uint32_t> g_games_own{1024 * 1024};  // what the disc's settings ask
 uint8_t* Base() { return rex::system::kernel_state()->memory()->virtual_membase(); }
 uint32_t Load(uint8_t* base, uint32_t address) { return rex::memory::load_and_swap<uint32_t>(base + address); }
 
-// Console memory out of the physical heap, from the bottom; 0: none to be had.
+// Console memory out of the physical heap, from the top (the SDK's physical heaps know no other way); 0: none to be had.
 uint32_t TakeMemory(uint32_t bytes) {
   constexpr uint32_t kPage = 64 * 1024;
   uint32_t memory = 0;
   auto* heap = rex::system::kernel_state()->memory()->LookupHeapByType(true, kPage);
   if (!heap->Alloc(bytes, kPage, rex::memory::kMemoryAllocationReserve | rex::memory::kMemoryAllocationCommit,
-                   rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite, false, &memory)) {
+                   rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite, true, &memory)) {
     return 0;
   }
   return memory;

@@ -485,7 +485,8 @@ REX_HOOK_RAW(sub_821E1168) {
   g_set = {op.own ? HasTime(op.right) : HasTime(op), op.own};
   Remember(op.target, HasTime(op));
   if (LeaveOut(op)) {
-    // Safe: all the op does is find its target and set it (sub_821E42D8). 0 is what it gives back when it finds no target.
+    // Safe: all the op does is find its target and set it (sub_821E42D8). 0 is what it gives back when it finds no target, and
+    // the loop that runs the ops (sub_821C7558) looks at no op's answer.
     ctx.r3.u64 = 0;
   } else {
     __imp__sub_821E1168(ctx, base);
