@@ -67,8 +67,7 @@ using rex::memory::load_and_swap;
 using rex::memory::store_and_swap;
 using GuestFunction = void (*)(PPCContext& __restrict, uint8_t*);
 
-constexpr uint32_t kFrameRateScale = 0x821AF4C8;  // getters of the scripts' time properties
-constexpr uint32_t kGameTimeScale = 0x821DE970;
+constexpr uint32_t kFrameRateScale = 0x821AF4C8;  // the getter of the scripts' property "Frame Rate Scale"
 constexpr uint32_t kExpression = 0x820DD808;  // an expression: left +8, operator +0xC (0 plus, 1 minus), right +0x10
 
 // The game's thread only, all of it: scripts run on no other.
@@ -86,14 +85,15 @@ bool IsNamed(uint8_t* base, uint32_t item, const char* name) {
   return NameIs(base, item + 8, name) || NameIs(base, item + 0x1C, name);  // a variable's, a macro parameter's
 }
 
-// Whether a side of an expression knows the time: the game's own time properties, or one of the variables that all scripts
-// which turn something by them have worked out from the time before (every such script of the disc was looked through).
+// Whether a side of an expression knows the time: the property itself, or one of the variables that the scripts which turn
+// something by them have worked out from the time before (every such script of the disc was looked through). "Game Time
+// Scale" isn't one: that is the slow motion, 100 at any frame rate.
 // "scratch" is one of those too, but not in the rotating blades' "scratch * direction" and "spin speed * scratch".
 bool Timed(uint8_t* base, uint32_t item, uint32_t other) {
   uint32_t getter = 0;
   if (!item) return false;
-  if (ReadU32(base, item + 0xC, getter) && (getter == kFrameRateScale || getter == kGameTimeScale)) return true;
-  for (const char* name : {"math scratch", "math scratch 2", "math scratch 3", "math scratch(1)", "tmp", "pivot turn rate",
+  if (ReadU32(base, item + 0xC, getter) && getter == kFrameRateScale) return true;
+  for (const char* name : {"math scratch", "math scratch 2", "math scratch 3", "math scratch(1)", "pivot turn rate",
                            "projectile time scale", "projectile frame rate scale"}) {
     if (IsNamed(base, item, name)) return true;
   }
