@@ -112,8 +112,9 @@ Windows took a file away? New programs without a signature get such false alarms
 - **Achievements.**
 - **A Discord status:** the game, your Skylander and the level, while the Discord app runs. F4 > Game turns it off.
 - **HD texture packs** work too ([how](https://github.com/tsapZ/SwapForceRecomp/blob/main/docs/texture-packs.md)).
-- **Languages:** English, German, French, Spanish (Spain and Latin America), Italian, Portuguese, Dutch, Swedish,
+- **Languages:** the game in English, German, French, Spanish (Spain and Latin America), Italian, Portuguese, Dutch, Swedish,
   Norwegian, Danish and Finnish.
+  My menus (settings, portal menu, launcher) come in twelve: English, German, French, Italian, Spanish, Dutch, Portuguese (Brazil), Polish, Swedish, Danish, Norwegian and Finnish.
 
 <img src=".github/images/settings.png" alt="The game's settings in Core of Light">
 
