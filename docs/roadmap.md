@@ -1,5 +1,8 @@
 # Roadmap
 
+This is the plan the port started with, from October 2026. What is being worked on now is on the
+[board](https://github.com/users/tsapZ/projects/1), how far the game is in the [README](../README.md#how-far-it-is).
+
 Where the project stands, what is done, what comes next. Details of every session are in
 [STATUS.md](STATUS.md); each phase is a GitHub milestone. A step only counts as done when it was
 observed in a real build or a real play test, not inferred.
@@ -8,11 +11,11 @@ observed in a real build or a real play test, not inferred.
 
 | Phase | State | Issues | What is left |
 |---|---|---|---|
-| 0 Repository and scaffold | ✅ done | 2/2 | – |
-| 1 Recompile and boot | ✅ done | 2/2 | – |
-| 2 In-game | 🟡 first level | 2/5 | later levels and the Giants (#7), Battle Mode with two pads (#8), the owner's play test (#21) |
-| 3 Portal | 🟡 almost | 3/4 | the real USB portal (#12) |
-| 4 Menus and polish | 🟡 almost | 7/8 | installer (#20) |
+| 0 Repository and scaffold | done | 2/2 | – |
+| 1 Recompile and boot | done | 2/2 | – |
+| 2 In-game | so far: first level | 2/5 | later levels and the Giants (#7), Battle Mode with two pads (#8), the owner's play test (#21) |
+| 3 Portal | almost | 3/4 | the real USB portal (#12) |
+| 4 Menus and polish | almost | 7/8 | installer (#20) |
 
 **Where we are:** the first level plays, in five languages and at up to the screen's frame rate.
 The portal menu opens by itself at the game's portal screens for both players and shows the
@@ -27,20 +30,20 @@ game's own portraits, item names, upgrades and hats.
 | Then | Installer (#20) | me |
 | After all games | The hub, [Skylanders: Core of Light](https://github.com/tsapZ/SkylandersCoreOfLight) | both |
 
-## Phase 0: repository and scaffold ✅
+## Phase 0: repository and scaffold (done)
 
 - [x] Disc extracted, `default.xex` hash pinned (the North American disc, the one TheBiemGamer's
   GiantsRecomp pins) (#1)
 - [x] Own repository, scaffolded from SSARecomp (#2)
 
-## Phase 1: recompile and boot ✅
+## Phase 1: recompile and boot (done)
 
 - [x] Codegen and build; four Bink jump tables needed their real size (#3)
 - [x] Logo movies skipped, the opening movie optional (#4)
 
 **Done when:** the title screen comes up. Observed 2026-10-20.
 
-## Phase 2: in-game 🟡
+## Phase 2: in-game (in progress)
 
 - [x] Menus and the first level with a figure, pause menu, Continue (#5)
 - [x] German and Italian through the region hook (#6)
@@ -50,7 +53,7 @@ game's own portraits, item names, upgrades and hats.
 
 **Done when:** the first levels are played through with a controller.
 
-## Phase 3: portal 🟡
+## Phase 3: portal (in progress)
 
 - [x] Emulated portal, a second Skylander as player 2 (#9)
 - [x] The portal menu opens by itself at "Please put a Skylander", for player 1 and 2 (#10)
@@ -59,7 +62,7 @@ game's own portraits, item names, upgrades and hats.
 
 **Done when:** both portals work and two players can play.
 
-## Phase 4: menus and polish 🟡
+## Phase 4: menus and polish (in progress)
 
 - [x] The game's portraits for every Skylander, sidekick and magic item (#13)
 - [x] The game's names for magic items (#14)

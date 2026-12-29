@@ -1,5 +1,5 @@
 #define MyAppName "Giants Recompiled"
-#define MyAppVersion "0.11.0-beta.9"
+#define MyAppVersion "0.12.0-beta.2"
 #define MyAppExeName "giantsrecompiled.exe"
 
 [Setup]
