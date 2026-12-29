@@ -1032,3 +1032,7 @@ above and docs/roadmap.md.
 - The moving platform inside Level_202 is no longer faster than at 60 FPS.
 - The game's memory for its drawing passes is 8 MB instead of 1 MB, with a reserve of 4 MB behind it: with the memory cut down to 96 and to
   32 KB for a test, the reserve took over and the level went on.
+
+## 2026-12-29: shared libraries
+
+- Our menus in ten more languages, the rules of a run are chosen before it starts, Spyro shadows without blocks, the balls of Midnight Museum roll as on the console
