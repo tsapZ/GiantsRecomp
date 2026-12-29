@@ -208,6 +208,19 @@ address = 0x822F197C
 name = "GameClockMinStepHook"
 registers = ["f0", "f13", "r31"]
 
+# 0x821E18D4 is where a running slide of a value (the scripts' "slide value") ends because somebody else changed the value by more
+# than 0.0001. At a high frame rate (146 FPS for a long slide, 46 for a short one) a slide back begins with less, so the slide before it went on, set its
+# target once more, and the new one ended: the blocks in the wall of Giants' Drill-X level stood still (Core of Light #367).
+# r31 = the slide, f13 = the value now. Found 2026-12-29 from a run at 140 FPS and the function's code. src/hooks/slide_hook.cpp
+# ends the older slide when a newer one of the same value wrote exactly this value. Safe: only reached when the value isn't the
+# slide's own any more, it takes the branch the game takes for any larger change, and nothing happens with a frame rate limit
+# up to 30.
+[[midasm_hook]]
+address = 0x821E18D4
+name = "SlideHandoverHook"
+registers = ["r31", "f13"]
+jump_address_on_true = 0x821E1A14
+
 # 0x8223C70C is in sub_8223C6C0, which hands out this frame's time step to the physics (sub_822420A0
 # passes it to the Havok world's step, sub_824C1350, once per frame) and to six other per-frame
 # callers. It keeps the frame's time (+100 of the time object, f0) between half and three times the
