@@ -21,7 +21,8 @@
 // Some scripts count seconds that way too ("False clocks" below): the Chompy Mage's bullet spinners fired almost three times as
 // fast at 165 FPS (Core of Light #350).
 //
-// One thing is moved that way too: a platform the player stands on ("The platform" below).
+// Two things move others that way too: a platform the player stands on ("The platform" below) and the giant Chompy's breath
+// ("The boss's breath").
 //
 // The frame's time comes from the game clock (game_clock_hook.cpp), without slow motion: the scripts put that in themselves.
 
@@ -377,6 +378,29 @@ void LogPlatform(bool taken) {
   ++(taken ? steps : left_out);
 }
 
+// ---- The boss's breath -------------------------------------------------------------------------------------------------------
+//
+// The giant Chompy of Level_210 (GiantChompyBoss.ai) sucks everything in and blows it away. In every frame its script moves each
+// player, chompy and bomb by up to 0.72 towards itself, or away: 43 a second at 60 FPS, more than 100 at 144, so nobody could walk
+// against it any more, and it swallowed its own bombs sooner. Seven displace ops, all with the loop's thing as their target and a
+// length made from 'tmp1'. Read 2026-12-31 in the scripts of all levels: only this one has such ops. Their length has no time in it
+// and is a part of a step here, so the pull is as strong as at 60 FPS and stays smooth.
+
+// The part of the displace op's length this frame counts for, 1 for every other op (BreathHook, the game's thread only).
+double g_breath = 1.0;
+
+bool IsBreath(uint8_t* base, uint32_t op) {
+  const auto field = [&](uint32_t at) { return load_and_swap<uint32_t>(base + op + at); };
+  const uint32_t length = field(0x24);
+  if (!length || field(0x20) != 0) return false;
+  uint32_t type = 0;
+  const auto named = [&](uint32_t item, const char* name) {
+    return item && (giantsrecomp::script::NameIs(base, item + 8, name) || giantsrecomp::script::NameIs(base, item + 0x1C, name));
+  };
+  return ReadU32(base, length, type) && type == kExpression && named(LastItem(base, length + 8), "tmp1") &&
+         named(StackItem(base, op + 0x1C, 0), "for each|in|working|offset by|do|current in [for each]");
+}
+
 // ---- The turns --------------------------------------------------------------------------------------------------------------
 
 struct Angles {
@@ -558,7 +582,15 @@ REX_HOOK_RAW(sub_821CD6B8) {
       return;
     }
   }
+  const double factor = FrameFactor();
+  g_breath = factor != 1.0 && IsBreath(base, ctx.r3.u32) ? factor : 1.0;
   __imp__sub_821CD6B8(ctx, base);
+  g_breath = 1.0;
+}
+
+// In the displace op, before its length is turned into metres: f13 the length in feet.
+void BreathHook(PPCRegister& f13) {
+  if (g_breath != 1.0) f13.f64 = double(float(f13.f64 * g_breath));
 }
 
 // The six setters, found 2026-12-28 where the game registers these properties by name (sub_821C6950).
