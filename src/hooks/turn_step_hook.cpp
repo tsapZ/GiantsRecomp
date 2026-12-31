@@ -401,6 +401,30 @@ bool IsBreath(uint8_t* base, uint32_t op) {
          named(StackItem(base, op + 0x1C, 0), "for each|in|working|offset by|do|current in [for each]");
 }
 
+// log_turn_steps: how far one of the seven ops moved things in a second, and how often it ran.
+void LogBreath(uint32_t op, double feet) {
+  struct Line {
+    uint32_t op = 0;
+    int calls = 0;
+    double feet = 0;
+    std::chrono::steady_clock::time_point since{};
+  };
+  static Line lines[8];
+  Line* const line = std::find_if(std::begin(lines), std::end(lines), [&](const Line& l) { return l.op == op || !l.op; });
+  if (line == std::end(lines)) return;
+  const auto now = std::chrono::steady_clock::now();
+  const double seconds = std::chrono::duration<double>(now - line->since).count();
+  if (seconds >= 1.0) {
+    if (seconds <= 1.5) {
+      REXLOG_INFO("Breath {:08X}: {:.1f} feet a second, {} calls in {:.3f} s", op, line->feet / seconds, line->calls, seconds);
+    }
+    *line = {op, 0, 0, now};
+  }
+  ++line->calls;
+  line->feet += feet;
+}
+uint32_t g_breath_op = 0;  // for the log
+
 // ---- The turns --------------------------------------------------------------------------------------------------------------
 
 struct Angles {
@@ -583,14 +607,18 @@ REX_HOOK_RAW(sub_821CD6B8) {
     }
   }
   const double factor = FrameFactor();
-  g_breath = factor != 1.0 && IsBreath(base, ctx.r3.u32) ? factor : 1.0;
+  const bool breath = (factor != 1.0 || REXCVAR_GET(log_turn_steps)) && IsBreath(base, ctx.r3.u32);
+  g_breath = breath ? factor : 1.0;
+  g_breath_op = breath && REXCVAR_GET(log_turn_steps) ? ctx.r3.u32 : 0;
   __imp__sub_821CD6B8(ctx, base);
   g_breath = 1.0;
+  g_breath_op = 0;
 }
 
 // In the displace op, before its length is turned into metres: f13 the length in feet.
 void BreathHook(PPCRegister& f13) {
   if (g_breath != 1.0) f13.f64 = double(float(f13.f64 * g_breath));
+  if (g_breath_op) LogBreath(g_breath_op, f13.f64);
 }
 
 // The six setters, found 2026-12-28 where the game registers these properties by name (sub_821C6950).
