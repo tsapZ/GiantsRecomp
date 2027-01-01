@@ -49,6 +49,7 @@
 #include <rex/types.h>
 
 #include "../hooks/ultrawide_hook.h"
+#include "portal_rex/free_camera.h"
 #include "portal_rex/portal_menu.h"
 
 namespace giantsrecomp {
@@ -260,6 +261,7 @@ void Watch(rex::memory::Memory* memory) {
     // 1 may play on. Told again on every poll while it lasts, so a HUD frame that wrote the wide
     // width just as it began is put right.
     const bool arrival = busy && state.find(" P2") == std::string::npos;
+    skylanders::free_camera::HoldForScene(arrival);
     if (arrival || arrival != arrival_shown) {
       FigureArrivalShowing(arrival);
       arrival_shown = arrival;

@@ -90,6 +90,7 @@ set(GIANTSRECOMP_SOURCES
     src/hooks/turn_step_hook.cpp
     src/hooks/traversal_pool_hook.cpp
     src/hooks/ultrawide_hook.cpp
+    src/hooks/free_camera_hook.cpp
     src/hooks/where_hook.cpp
     src/hooks/player_place_hook.cpp
     src/hooks/world_query_hook.cpp
